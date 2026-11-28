@@ -1,9 +1,13 @@
-import { type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { type StyleProp, type ViewStyle } from "react-native";
 import { LiquidGlassView, type GlassPresetProps } from "react-native-liquid-glassmorphism";
 import { useGlassPaused } from "../lib/glassPause";
 
 type Preset = "navigationBar" | "floatingTabBar" | "cardOverMedia" | "compactControl" | "frosted" | "crystal";
+
+/** How long a `staticBackdrop` glass keeps capturing after mount / a resume —
+ *  covers entrance animations (Rise ≈ 400ms + delay) and first layout. */
+const STATIC_SETTLE_MS = 1200;
 
 /**
  * Real Liquid Glass (react-native-liquid-glassmorphism):
@@ -29,6 +33,8 @@ export function LiquidGlass({
   thickness,
   edgeReflectionStrength,
   pointerEvents,
+  paused: pausedProp,
+  staticBackdrop,
 }: {
   children?: ReactNode;
   style?: StyleProp<ViewStyle>;
@@ -42,9 +48,30 @@ export function LiquidGlass({
   /** Mirrored "echo" band at the rim (Android). Keep low over text/busy art. */
   edgeReflectionStrength?: number;
   pointerEvents?: "box-none" | "none" | "box-only" | "auto";
+  /** Hold the last frame (no per-frame capture), e.g. while hidden at opacity 0. */
+  paused?: boolean;
+  /**
+   * Nothing behind this glass ever changes relative to it — a header button on
+   * an opaque, non-scrolling header. Capturing re-draws the screen in software
+   * on EVERY frame anything moves (each scroll frame of the list below), yet
+   * the glass would only redraw if its own backdrop changed, which it never
+   * does. So: capture for a moment after mount / every transition, then hold
+   * that frame. Pixel-identical, and the scroll pays nothing for it.
+   */
+  staticBackdrop?: boolean;
 }) {
   // Capture is suspended while a screen transition runs (see lib/glassPause).
-  const paused = useGlassPaused();
+  const navPaused = useGlassPaused();
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!staticBackdrop) return;
+    // Each resume (mount, end of a transition, the refresh pulse) re-opens the
+    // capture window so the held frame is always of the settled screen.
+    if (navPaused) { setSettled(false); return; }
+    const timer = setTimeout(() => setSettled(true), STATIC_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [staticBackdrop, navPaused]);
+  const paused = navPaused || !!pausedProp || (!!staticBackdrop && settled);
   return (
     <LiquidGlassView
       paused={paused}

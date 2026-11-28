@@ -42,7 +42,10 @@ export function GlassIconButton({
       accessibilityLabel={label ?? (icon === "menu" ? t.menu : t.back)}
       style={({ pressed }) => [pressed && hs.iconBtnPressed]}
     >
-      <LiquidGlass preset="compactControl" radius={ICON_BTN / 2} interactive edgeReflectionStrength={0.3} style={hs.iconBtn}>
+      {/* Header buttons sit on opaque, non-scrolling headers: their backdrop
+          never changes, so they hold a captured frame instead of re-capturing
+          on every scroll frame of the list below (see LiquidGlass). */}
+      <LiquidGlass preset="compactControl" radius={ICON_BTN / 2} interactive staticBackdrop edgeReflectionStrength={0.3} style={hs.iconBtn}>
         <Ionicons name={icon} size={size} color={tint ?? C.text} />
       </LiquidGlass>
     </Pressable>

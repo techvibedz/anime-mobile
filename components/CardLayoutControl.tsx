@@ -26,7 +26,8 @@ export function CardLayoutControl({ layout, onChange }: {
       onPress={() => onChange(nextCardLayout(layout))}
       style={({ pressed }) => [pressed && s.pressed]}
     >
-      <LiquidGlass preset="compactControl" radius={24} interactive edgeReflectionStrength={0.3} style={s.trigger}>
+      {/* Lives in static screen headers — hold the frame (see LiquidGlass). */}
+      <LiquidGlass preset="compactControl" radius={24} interactive staticBackdrop edgeReflectionStrength={0.3} style={s.trigger}>
         <Ionicons name={current.icon} size={21} color={C.accent} />
       </LiquidGlass>
     </Pressable>

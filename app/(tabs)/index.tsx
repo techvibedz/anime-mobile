@@ -58,6 +58,8 @@ import { RtlRow } from "../../components/RtlRow";
 import { AnimeOfTheDay } from "../../components/AnimeOfTheDay";
 
 const HERO_H = 520;
+// > the animated scrollTo paging duration on Android (~250–400ms).
+const HERO_PAGE_SETTLE_MS = 450;
 const CARD_W = 140;
 const CARD_H = 200;
 const EP_W = 232;
@@ -91,6 +93,15 @@ const HeroCarousel = memo(function HeroCarousel({ featured, topInset }: { featur
   const { width: SW } = useWindowDimensions();
   const heroRef = useRef<ScrollView>(null);
   const [heroIndex, setHeroIndex] = useState(0);
+  // Which slide carries the live glass button. Trails heroIndex until the page
+  // animation has settled: swapping it mounts a glass view (shader compile +
+  // shape build), which stuttered the auto-advance slide every 6s.
+  const [glassIndex, setGlassIndex] = useState(0);
+  useEffect(() => {
+    if (glassIndex === heroIndex) return;
+    const timer = setTimeout(() => setGlassIndex(heroIndex), HERO_PAGE_SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [heroIndex, glassIndex]);
   const heroTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Reduce Motion: no auto-advance and no slow zoom; every slide stays reachable.
   const reduced = useReducedMotion();
@@ -143,7 +154,7 @@ const HeroCarousel = memo(function HeroCarousel({ featured, topInset }: { featur
         scrollEventThrottle={16}
       >
         {featured.map((item, i) => (
-          <HeroSlide key={item.href || i} item={item} width={SW} height={heroH} near={Math.abs(i - heroIndex) <= 1 || (heroIndex === featured.length - 1 && i === 0)} active={i === heroIndex} />
+          <HeroSlide key={item.href || i} item={item} width={SW} height={heroH} near={Math.abs(i - heroIndex) <= 1 || (heroIndex === featured.length - 1 && i === 0)} active={i === glassIndex} />
         ))}
       </ScrollView>
       {featured.length > 1 && (
@@ -461,8 +472,11 @@ export default function HomeScreen() {
   // Animates only when crossing the threshold, never per frame.
   const topBarSolid = useRef(new Animated.Value(0)).current;
   const topBarShown = useRef(false);
-  // The bar's Liquid Glass only exists while the bar is shown — each live glass
-  // view costs per-frame capture + shader work, even at opacity 0.
+  // The bar's Liquid Glass captures only while the bar is shown — each live
+  // glass view costs per-frame capture + shader work, even at opacity 0. It
+  // stays MOUNTED (paused) rather than mounting on demand: mounting compiles
+  // its shader and builds its shape mid-scroll, right as the user crosses the
+  // threshold — a visible hitch exactly while the feed is moving.
   const [barGlass, setBarGlass] = useState(false);
   const onFeedScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     noteScrollActivity();
@@ -504,9 +518,7 @@ export default function HomeScreen() {
       {/* ── Top Bar — floats over the full-bleed hero, turns solid past it ── */}
       <View style={[ss.topBar, ss.topBarFloating, { paddingTop: insets.top + 8 }]}>
         <Animated.View pointerEvents="none" style={[ABSOLUTE_FILL, { opacity: topBarSolid }]}>
-          {barGlass ? (
-            <LiquidGlass preset="navigationBar" variant="clear" radius={0} tintColor="rgba(8,9,12,0.40)" legibilityFloor={0.2} edgeReflectionStrength={0} style={[ABSOLUTE_FILL, ss.topBarSolid]} />
-          ) : null}
+          <LiquidGlass paused={!barGlass} preset="navigationBar" variant="clear" radius={0} tintColor="rgba(8,9,12,0.40)" legibilityFloor={0.2} edgeReflectionStrength={0} style={[ABSOLUTE_FILL, ss.topBarSolid]} />
         </Animated.View>
         <View style={ss.topBarInner}>
           <PantoufaWordmark />

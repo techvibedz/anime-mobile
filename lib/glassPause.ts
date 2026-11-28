@@ -14,7 +14,19 @@
 // views, so its fade started AFTER glass had resumed → black screen. We now
 // hold the pause until react-native-screens reports the transition ended
 // (native-stack transitionStart/transitionEnd), with timers only as fallbacks.
-import { useSyncExternalStore } from "react";
+//
+// The pause must reach native IN THE SAME COMMIT as the screen push. It used
+// to be triggered from usePathname(), but expo-router only updates the
+// pathname in a LATER commit (after the navigation-state change effect), and
+// between the two JS runs the new screen's mount effects. On a first open
+// those effects are heavy (data load, storage parsing), so on a phone the
+// 250–350ms fade could finish before the pause ever landed → the fade ended
+// inside a software capture → the page stayed transparent ("only the app
+// background"). A second open is fast (warm caches), which is why it then
+// looked fine. <GlassNavGate> is rendered by the root navigator's `layout`
+// with the navigator's own state, so every glass view re-renders paused in the
+// very commit that mounts the new screen — before its native fade starts.
+import { createContext, createElement, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 /** Waiting for a transition that hasn't reported transitionStart yet. */
 const START_GRACE_MS = 2500;
@@ -102,15 +114,37 @@ export function glassTransitionEnd(routeKey: string | undefined) {
   if (active.size === 0 && paused && !releaseTimer) release(generation);
 }
 
+/** True during the render/commit in which the root stack's focused route changed. */
+const NavChangeContext = createContext(false);
+
+/**
+ * Root navigator `layout`: flags the commit that pushes/pops a screen so glass
+ * pauses in that same commit (see the header comment). Bottom-tab switches
+ * happen inside the "(tabs)" route, so they never change this key — and must
+ * not pause (a paused tab bar froze showing the previous tab's content).
+ */
+export function GlassNavGate({ focusedKey, children }: { focusedKey: string; children: ReactNode }) {
+  const [settledKey, setSettledKey] = useState(focusedKey);
+  const changing = focusedKey !== settledKey;
+  useLayoutEffect(() => {
+    if (focusedKey === settledKey) return;
+    // Hand over to the store BEFORE dropping the flag: both land in the same
+    // synchronous re-render, so the glass never sees an unpaused commit.
+    pauseGlassForTransition();
+    setSettledKey(focusedKey);
+  }, [focusedKey, settledKey]);
+  return createElement(NavChangeContext.Provider, { value: changing }, children);
+}
+
+function subscribe(l: () => void) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
 export function useGlassPaused(): boolean {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => {
-        listeners.delete(l);
-      };
-    },
-    () => paused,
-    () => false,
-  );
+  const navChanging = useContext(NavChangeContext);
+  const storePaused = useSyncExternalStore(subscribe, () => paused, () => false);
+  return navChanging || storePaused;
 }

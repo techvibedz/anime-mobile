@@ -1,9 +1,9 @@
 // Global URL polyfill before anything else: with inline requires (metro.config.js)
 // lib/supabase — which used to install it at boot — now loads on first use.
 import "react-native-url-polyfill/auto";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Stack, useRouter, useSegments, usePathname, ThemeProvider, DarkTheme } from "expo-router";
-import { pauseGlassForTransition, glassTransitionStart, glassTransitionEnd } from "../lib/glassPause";
+import { useEffect, useRef, useState } from "react";
+import { Stack, useRouter, useSegments, ThemeProvider, DarkTheme } from "expo-router";
+import { GlassNavGate, glassTransitionStart, glassTransitionEnd } from "../lib/glassPause";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -66,9 +66,6 @@ import { GlassScreenLayout } from "../components/ScreenCanvas";
 // Dark navigation theme: screens are transparent over their layout canvas, so
 // any navigator container must paint the dark canvas too (the default LIGHT
 // theme bled rgb(242,242,242) through as a grey screen background).
-// Bottom-tab routes (app/(tabs)) — switching among these is instant, no fade.
-const TAB_PATHS = new Set(["/", "/search", "/manga", "/mylist"]);
-
 const NAV_THEME = {
   ...DarkTheme,
   colors: { ...DarkTheme.colors, background: C.void, card: C.void, primary: C.accent, text: C.text, border: C.line },
@@ -78,19 +75,6 @@ function AuthGate() {
   const { user, ready, isConfigured } = useAuth();
   const router = useRouter();
   const segments = useSegments();
-  // Stack pushes/pops run a fade transition; suspend Liquid Glass capture until
-  // it settles (see lib/glassPause — Android stuck-transparency bug). Switching
-  // between the bottom tabs has NO animation, so it must not pause: pausing
-  // there froze the tab bar showing the previous tab's content.
-  const pathname = usePathname();
-  const prevPath = useRef(pathname);
-  useLayoutEffect(() => {
-    const prev = prevPath.current;
-    prevPath.current = pathname;
-    if (prev === pathname) return;
-    if (TAB_PATHS.has(prev) && TAB_PATHS.has(pathname)) return;
-    pauseGlassForTransition();
-  }, [pathname]);
 
   useEffect(() => {
     if (!ready) return;
@@ -365,6 +349,13 @@ function AuthGate() {
     <ThemeProvider value={NAV_THEME}>
       <Stack
         screenLayout={({ children }) => <GlassScreenLayout>{children}</GlassScreenLayout>}
+        // Stack pushes/pops run a fade; Liquid Glass capture must be paused in
+        // the SAME commit that mounts the new screen (lib/glassPause — first
+        // opens from the sidebar stayed blank). Bottom-tab switches live inside
+        // "(tabs)" and never change this key, so they don't pause.
+        layout={({ state, children }) => (
+          <GlassNavGate focusedKey={state.routes[state.index]?.key ?? ""}>{children}</GlassNavGate>
+        )}
         // Hold the Liquid Glass pause until the native fade has really ended
         // (lib/glassPause) — a fixed timer let slow first opens go black.
         screenListeners={({ route }) => ({

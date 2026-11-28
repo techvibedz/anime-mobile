@@ -127,7 +127,85 @@ const sharedPatched = patch(sharedFile, [
   ],
 ]);
 
+// Stage 2: ONE software pass per frame for all glass regions.
+//
+// Android only quick-rejects a child during a software draw when its parent
+// clips children, and React Native views never do (overflow is emulated) — so
+// every `root.draw()` walks and draws the WHOLE visible screen whatever the
+// clip. Stage 1 called it once per disjoint region (top bar + tab bar = two
+// full passes on every scroll frame). simpleperf, Home scroll: ~72% of the UI
+// thread was inside this capture. Clipping once to the UNION of the regions
+// halves the traversal with pixel-identical output.
+function patchStage2(file, marker, edits) {
+  let src = fs.readFileSync(file, "utf8");
+  if (src.includes(marker)) return false;
+  for (const [from, to] of edits) {
+    if (!src.includes(from)) throw new Error(`[patch-liquid-glass-perf] stage-2 anchor not found in ${path.basename(file)}:\n${from}`);
+    src = src.replace(from, to);
+  }
+  fs.writeFileSync(file, src);
+  return true;
+}
+
+const sharedPatched2 = patchStage2(sharedFile, "PANTOUFA_PERF_PATCH_2", [
+  [
+    "import android.graphics.Rect\n",
+    "import android.graphics.Path\n" +
+    "import android.graphics.PorterDuff\n" +
+    "import android.graphics.Rect\n",
+  ],
+  // Clear only what is redrawn. Wiping the whole bitmap every frame cost a full
+  // memset AND blanked the pixels of glass that is holding its frame (paused /
+  // staticBackdrop) — a held glass reads its rect from this shared bitmap.
+  [
+    "    bmp.eraseColor(Color.TRANSPARENT)\n",
+    "    // PANTOUFA_PERF_PATCH_2: cleared per region below (keeps held glass intact).\n",
+  ],
+  [
+    "      if (parts.isEmpty()) {\n" +
+    "        root.draw(c)\n",
+    "      if (parts.isEmpty()) {\n" +
+    "        c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)\n" +
+    "        root.draw(c)\n",
+  ],
+  // The margin was never displayed: each glass draws ONLY its own rect of the
+  // shared bitmap (LiquidGlassmorphismView.onDraw → drawBitmap(bmp, srcRect =
+  // own bounds)), and blur/refraction run on that copy. 96px of software-drawn
+  // posters and text around every region was pure cost (it nearly doubled the
+  // tab-bar band). Keep a couple of capture pixels for bilinear edge filtering.
+  [
+    "  private val regionMarginPx = 96 // blur + refraction sample outside the view\n",
+    "  private val regionMarginPx = 6 // PANTOUFA_PERF_PATCH_2: filter guard only (was 96, never sampled)\n",
+  ],
+  [
+    "  private val regionTtlMs = 600L // drop paused / off-screen views' regions\n",
+    "  private val regionTtlMs = 600L // drop paused / off-screen views' regions\n" +
+    "  private val unionClip = Path() // PANTOUFA_PERF_PATCH_2\n",
+  ],
+  [
+    "        for (part in parts) {\n" +
+    "          c.save()\n" +
+    "          c.clipRect(part)\n" +
+    "          root.draw(c)\n" +
+    "          c.restore()\n" +
+    "        }\n",
+    "        // PANTOUFA_PERF_PATCH_2: one traversal clipped to the union of regions.\n" +
+    "        c.save()\n" +
+    "        if (parts.size == 1) {\n" +
+    "          c.clipRect(parts[0])\n" +
+    "        } else {\n" +
+    "          unionClip.rewind()\n" +
+    "          for (part in parts) unionClip.addRect(part.left.toFloat(), part.top.toFloat(), part.right.toFloat(), part.bottom.toFloat(), Path.Direction.CW)\n" +
+    "          c.clipPath(unionClip)\n" +
+    "        }\n" +
+    "        c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)\n" +
+    "        root.draw(c)\n" +
+    "        c.restore()\n",
+  ],
+]);
+
 console.log(
   `[patch-liquid-glass-perf] view: ${viewPatched ? "applied" : "already applied"}, ` +
-    `shared: ${sharedPatched ? "applied" : "already applied"}`,
+    `shared: ${sharedPatched ? "applied" : "already applied"}, ` +
+    `single-pass: ${sharedPatched2 ? "applied" : "already applied"}`,
 );

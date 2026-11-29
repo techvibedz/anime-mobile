@@ -10,6 +10,7 @@
 // Ported from the desktop app (pantoufa-desktop src/lib/scraper.ts +
 // electron/main.ts) with window.pantoufa.fetchHtml replaced by fetchHtml().
 
+import { recordTiming, hostLabel } from "./timing";
 import type { RawDetail, RawServer } from "./index";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { enqueue } from "./bus";
@@ -146,6 +147,9 @@ function retryAfterMs(header: string | null, capMs = 10_000): number {
   const date = Date.parse(trimmed);
   return Number.isFinite(date) ? Math.min(capMs, Math.max(0, date - Date.now())) : 0;
 }
+// Timing record for the admin all-users health view (scraper/timing.ts →
+// lib/healthTelemetry.ts). 404/410 are "notfound", not source failures.
+let lastFetchNotFound = false;
 export async function fetchHtml(
   url: string,
   referer?: string,
@@ -153,6 +157,23 @@ export async function fetchHtml(
   extraHeaders?: Record<string, string>,
 ): Promise<string | null> {
   if (!attemptTimeouts.length) return null;
+  const started = Date.now();
+  lastFetchNotFound = false;
+  let html: string | null = null;
+  try {
+    html = await fetchHtmlInner(url, referer, attemptTimeouts, extraHeaders);
+    return html;
+  } finally {
+    recordTiming({ kind: "direct", host: hostLabel(url), ms: Date.now() - started, outcome: html ? "ok" : lastFetchNotFound ? "notfound" : "error" });
+  }
+}
+
+async function fetchHtmlInner(
+  url: string,
+  referer: string | undefined,
+  attemptTimeouts: readonly number[],
+  extraHeaders: Record<string, string> | undefined,
+): Promise<string | null> {
   const candidates = await getSourceCandidates(url);
   const ATTEMPTS = Math.max(attemptTimeouts.length, candidates.length);
   const deadline = Date.now() + Math.max(attemptTimeouts.reduce((sum, ms) => sum + ms, 0), attemptTimeouts[0] * candidates.length);
@@ -191,7 +212,7 @@ export async function fetchHtml(
         if (attempt === ATTEMPTS || (looksLikeCfChallenge(html) && candidates.length === 1)) return null;
         throw new Error("unexpected source content");
       }
-      if (res.status === 404 || res.status === 410) return null;
+      if (res.status === 404 || res.status === 410) { lastFetchNotFound = true; return null; }
       const retryable = isRetryableSourceStatus(res.status);
       if (!retryable || attempt === ATTEMPTS) return null;
       if (res.status === 429 || res.status === 503) {
@@ -251,6 +272,16 @@ async function takeA3rbSlot(background: boolean): Promise<boolean> {
 }
 
 async function rawGetA3rb(url: string, background = false): Promise<{ html: string | null; status: number }> {
+  const started = Date.now();
+  const r = await rawGetA3rbInner(url, background);
+  recordTiming({
+    kind: "direct", host: hostLabel(url), ms: Date.now() - started,
+    outcome: r.html ? "ok" : r.status === 404 || r.status === 410 ? "notfound" : r.status === 403 || r.status === 503 ? "cf" : r.status === 0 ? "timeout" : "http",
+  });
+  return r;
+}
+
+async function rawGetA3rbInner(url: string, background: boolean): Promise<{ html: string | null; status: number }> {
   const ATTEMPT_TIMEOUTS = [8000, 20000];
   const ATTEMPTS = ATTEMPT_TIMEOUTS.length;
   const candidates = await getSourceCandidates(url);

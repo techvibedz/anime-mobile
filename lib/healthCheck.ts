@@ -30,8 +30,8 @@ import type { MangaSourceId } from "./manga/types";
 import { anilistPost } from "./animeInfo";
 import { supabase, isSupabaseConfigured } from "./supabase";
 import {
-  crowdStatus, logStatus, rollUpStatus, stepStatusFor, summarizeSteps,
-  type HealthGroupId, type HealthResult, type HealthStatus, type HealthStep,
+  agoLabel, crowdStatus, logStatus, rollUpStatus, stepStatusFor, summarizeSteps, liveSourceResults, liveVideoResults,
+  type HealthGroupId, type HealthResult, type HealthStatus, type HealthStep, type LiveCounter,
 } from "./healthCheckCore";
 
 export * from "./healthCheckCore";
@@ -45,6 +45,11 @@ const VIDEO_SLOW_MS = 25_000;
 /** Direct video extraction is normally 0.1–9s; a stall past this is cut and
  * retried once (vid3rb's edge occasionally hangs a single request). */
 const VIDEO_DIRECT_TIMEOUT_MS = 12_000;
+/** A manga page that takes longer than this is broken from a reader's view
+ * (mangawy's dead backend used to burn the full 30s before failing). */
+const MANGA_STEP_TIMEOUT_MS = 15_000;
+/** Public APIs answer in <1s when up; a dead one (Jikan) shouldn't hold the run. */
+const SERVICE_TIMEOUT_MS = 6_000;
 const RETRY_DELAY_MS = 1_500;
 /** A failure this fast is worth one retry (blip / rate-limit / reset); a step
  * that already burned its whole timeout is not retried (bounds run time). */
@@ -110,6 +115,13 @@ async function step<T>(
   return a.value;
 }
 
+/** Run independent step chains in parallel; each gets its own step list. */
+async function lanes(...chains: ((steps: HealthStep[]) => Promise<void>)[]): Promise<HealthStep[][]> {
+  const lists = chains.map(() => [] as HealthStep[]);
+  await Promise.all(chains.map((chain, i) => chain(lists[i]).catch(() => {})));
+  return lists;
+}
+
 function skip(steps: HealthStep[], label: string, why: string) {
   steps.push({ label, status: "skipped", detail: why });
 }
@@ -137,7 +149,40 @@ function withWebViewTurn<T>(fn: () => Promise<T>): Promise<T> {
   webviewChain = turn.catch(() => {});
   return turn;
 }
-interface Ctx { servers: FoundServer[] }
+interface Ctx {
+  servers: FoundServer[];
+  /** Deep scan also exercises the hidden-WebView fallbacks (slow: up to 40s
+   * per host). Quick scan skips them and uses real users' playback data. */
+  deep: boolean;
+  /** 24h crowd playback per provider (merged across sources). */
+  crowd: Map<string, { ok: number; fail: number }>;
+  /** Last deep-scan verdicts for WebView-only hosts (quick scan reuses them). */
+  deepHosts: Record<string, HealthResult>;
+}
+
+const DEEP_HOSTS_KEY = "@admin_health_deep_hosts_v1";
+const DEEP_HOST_MAX_AGE_MS = 24 * 3_600_000;
+
+async function readDeepHosts(): Promise<Record<string, HealthResult>> {
+  try {
+    const raw = await AsyncStorage.getItem(DEEP_HOSTS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Remember deep-scan results for hosts that needed the hidden WebView, so a
+ * quick scan scores them the same way instead of leaving them out. */
+async function saveDeepHosts(results: readonly HealthResult[]): Promise<void> {
+  const prev = await readDeepHosts();
+  for (const r of results) {
+    if (r.group !== "video" || r.status === "skipped") continue;
+    if (!r.steps.some((s) => s.label === "عبر المتصفح المخفي")) continue;
+    prev[r.id.replace(/^video:/, "")] = r;
+  }
+  AsyncStorage.setItem(DEEP_HOSTS_KEY, JSON.stringify(prev)).catch(() => {});
+}
 
 /* ── anime sources ─────────────────────────────────────────────────────── */
 
@@ -152,13 +197,23 @@ async function isRateLimited(url: string): Promise<boolean> {
 }
 
 async function checkWitanime(ctx: Ctx): Promise<HealthResult> {
-  const t0 = Date.now(), steps: HealthStep[] = [];
+  const t0 = Date.now();
+  const [main, side] = await lanes(
+    (lane) => witanimeChain(lane, ctx),
+    async (lane) => { await step(lane, "البحث", () => searchWitanimeDirect("one piece"), (c) => c.length ? `${c.length} نتيجة` : null); },
+  );
+  // Order: home, search, servers…
+  const homeEnd = main.findIndex((x) => !x.label.startsWith("الرئيسية"));
+  const cut = homeEnd < 0 ? main.length : homeEnd;
+  return finish("witanime", "anime", "WitAnime", "tv-outline", [...main.slice(0, cut), ...side, ...main.slice(cut)], t0);
+}
+
+async function witanimeChain(steps: HealthStep[], ctx: Ctx): Promise<void> {
   let home: any = await step(steps, "الرئيسية", () => fetchWitHomeDirect(), (h) => h.episodes.length || h.animes.length ? `${h.episodes.length} حلقة · ${h.animes.length} انمي` : null);
-  if (!home) {
+  if (!home && ctx.deep) {
     // Direct parse failed: does the slower WebView path still work for users?
     home = await step(steps, "الرئيسية (المتصفح الاحتياطي)", () => scrapeWitanimeHome(), (h: any) => h?.episodes?.length ? `${h.episodes.length} حلقة عبر المتصفح المخفي` : null, { critical: true });
   }
-  await step(steps, "البحث", () => searchWitanimeDirect("one piece"), (c) => c.length ? `${c.length} نتيجة` : null);
   const ep = home?.episodes?.[0]?.href as string | undefined;
   if (!ep) skip(steps, "سيرفرات الحلقة", "لا توجد حلقة للفحص");
   else {
@@ -172,32 +227,50 @@ async function checkWitanime(ctx: Ctx): Promise<HealthResult> {
           ...steps[steps.length - 1], status: "slow", critical: false,
           detail: "WitAnime يحدّ الطلبات مؤقتًا (429) لهذه الشبكة — غالبًا بسبب الفحوصات المتكررة. أعد الفحص بعد دقائق.",
         };
-      } else {
+      } else if (ctx.deep) {
         got = await withWebViewTurn(() => step(steps, "السيرفرات (المتصفح الاحتياطي)", () => scrapeVideoServers(ep), (r: any) => r?.servers?.length ? `${r.servers.length} سيرفر عبر المتصفح المخفي` : null, { critical: true, slowMs: 60_000, timeoutMs: 60_000, retry: false }));
+      } else {
+        steps[steps.length - 1] = { ...steps[steps.length - 1], detail: "فشل المسار المباشر — المسار الاحتياطي يُفحص في «الفحص العميق»" };
       }
     }
     for (const s of got?.servers ?? []) ctx.servers.push({ ...s, source: "witanime" });
   }
-  return finish("witanime", "anime", "WitAnime", "tv-outline", steps, t0);
 }
 
 async function checkAnime4up(ctx: Ctx): Promise<HealthResult> {
-  const t0 = Date.now(), steps: HealthStep[] = [];
-  const home: any = await step(steps, "الرئيسية", () => fetchAnime4upHomeDirect(), (h) => h.animes.length || h.episodes.length ? `${h.animes.length} انمي · ${h.episodes.length} حلقة` : null, { critical: true });
-  await step(steps, "البحث", () => searchAnime4upDirectList("one piece"), (c) => c.length ? `${c.length} نتيجة` : null);
-  await step(steps, "انميات الموسم", () => fetchAnime4upSeasonListing(), (c) => c.length ? `${c.length} انمي` : null);
-  const ep = home?.episodes?.[0]?.href as string | undefined;
-  if (!ep) skip(steps, "سيرفرات الحلقة", "لا توجد حلقة للفحص");
-  else {
-    const got = await step(steps, "سيرفرات الحلقة", () => scrapeAnime4upEpisodePageDirect(ep), (r) => r.servers.length ? `${r.servers.length} سيرفر` : null, { critical: true });
-    for (const s of got?.servers ?? []) ctx.servers.push({ ...s, source: "anime4up" });
-  }
-  return finish("anime4up", "anime", "Anime4up", "film-outline", steps, t0);
+  const t0 = Date.now();
+  // Independent steps run side by side (each lane has its own list, merged in
+  // a fixed order so the timeline always reads the same).
+  const [main, side] = await lanes(
+    async (steps) => {
+      const home: any = await step(steps, "الرئيسية", () => fetchAnime4upHomeDirect(), (h) => h.animes.length || h.episodes.length ? `${h.animes.length} انمي · ${h.episodes.length} حلقة` : null, { critical: true });
+      const ep = home?.episodes?.[0]?.href as string | undefined;
+      if (!ep) skip(steps, "سيرفرات الحلقة", "لا توجد حلقة للفحص");
+      else {
+        const got = await step(steps, "سيرفرات الحلقة", () => scrapeAnime4upEpisodePageDirect(ep), (r) => r.servers.length ? `${r.servers.length} سيرفر` : null, { critical: true });
+        for (const s of got?.servers ?? []) ctx.servers.push({ ...s, source: "anime4up" });
+      }
+    },
+    async (steps) => {
+      await Promise.all([
+        step(steps, "البحث", () => searchAnime4upDirectList("one piece"), (c) => c.length ? `${c.length} نتيجة` : null),
+        step(steps, "انميات الموسم", () => fetchAnime4upSeasonListing(), (c) => c.length ? `${c.length} انمي` : null),
+      ]);
+    },
+  );
+  return finish("anime4up", "anime", "Anime4up", "film-outline", [main[0], ...side, ...main.slice(1)].filter(Boolean), t0);
 }
 
 async function checkAnime3rb(ctx: Ctx): Promise<HealthResult> {
-  const t0 = Date.now(), steps: HealthStep[] = [];
-  await step(steps, "الرئيسية", () => fetchAnime3rbHomeDirect(), (h) => h.episodes.length || h.animes.length ? `${h.episodes.length} حلقة` : null);
+  const t0 = Date.now();
+  const [homeSteps, steps] = await lanes(
+    async (lane) => { await step(lane, "الرئيسية", () => fetchAnime3rbHomeDirect(), (h) => h.episodes.length || h.animes.length ? `${h.episodes.length} حلقة` : null); },
+    (lane) => anime3rbChain(lane, ctx),
+  );
+  return finish("anime3rb", "anime", "Anime3rb", "play-circle-outline", [...homeSteps, ...steps], t0);
+}
+
+async function anime3rbChain(steps: HealthStep[], ctx: Ctx): Promise<void> {
   const titleUrl = await step(steps, "البحث", () => searchAnime3rbDirect("One Piece"), (u) => u ? "تم العثور على العنوان" : null, { critical: true });
   if (!titleUrl) skip(steps, "قائمة الحلقات", "البحث فشل");
   else {
@@ -209,7 +282,6 @@ async function checkAnime3rb(ctx: Ctx): Promise<HealthResult> {
       for (const s of servers ?? []) ctx.servers.push({ ...s, source: "anime3rb" });
     }
   }
-  return finish("anime3rb", "anime", "Anime3rb", "play-circle-outline", steps, t0);
 }
 
 /* ── video hosts ───────────────────────────────────────────────────────── */
@@ -253,7 +325,7 @@ function untestedHost(provider: string): HealthResult {
   };
 }
 
-async function checkVideoHost(sample: FoundServer): Promise<HealthResult> {
+async function checkVideoHost(sample: FoundServer, ctx: Ctx): Promise<HealthResult> {
   const t0 = Date.now(), steps: HealthStep[] = [];
   const provider = sample.provider;
   // Background mode = only the fast direct extractors (no WebView).
@@ -275,6 +347,7 @@ async function checkVideoHost(sample: FoundServer): Promise<HealthResult> {
       // What happens when a user taps the server: foreground resolution, which
       // may borrow the hidden WebView. Working only here = slow, not broken.
       if (directError === "needs-webview") steps[steps.length - 1] = { ...steps[steps.length - 1], detail: "يحتاج المتصفح المخفي" };
+      if (!ctx.deep) return crowdVerdict(sample, steps, ctx, t0);
       // The whole step runs INSIDE the WebView turn, so its timer and timeout
       // measure only this host — not time spent queued behind another host.
       resolved = await withWebViewTurn(() => step(
@@ -304,6 +377,43 @@ async function checkVideoHost(sample: FoundServer): Promise<HealthResult> {
   return r;
 }
 
+/** Quick scan, host needs the hidden WebView: instead of a 15–40s WebView run
+ * on this phone, use what actually happened when users played it (24h). */
+function crowdVerdict(sample: FoundServer, steps: HealthStep[], ctx: Ctx, t0: number): HealthResult {
+  const provider = sample.provider;
+  const title = PROVIDER_LABEL[provider] ?? provider;
+  const c = ctx.crowd.get(provider.toLowerCase());
+  const status = c ? crowdStatus(c.ok, c.fail) : "skipped";
+  const n = c ? c.ok + c.fail : 0;
+  steps.push({
+    label: "التشغيل عند المستخدمين (24 س)",
+    status: status === "skipped" ? "skipped" : status === "down" ? "fail" : "ok",
+    critical: status === "down",
+    detail: c ? `${c.ok} نجح · ${c.fail} فشل` : "لا توجد بيانات",
+  });
+  const r = finish(`video:${provider}`, "video", title, "videocam-outline", steps, t0);
+  const deep = ctx.deepHosts[provider.toLowerCase()];
+  if (status === "skipped" && deep && Date.now() - deep.checkedAt < DEEP_HOST_MAX_AGE_MS) {
+    // Too little user data: reuse this host's last deep-scan verdict (≤ 24h).
+    return {
+      ...deep,
+      checkedAt: deep.checkedAt,
+      summary: `${deep.summary} · من آخر فحص عميق (${agoLabel(deep.checkedAt)})`,
+    };
+  }
+  if (status === "skipped") {
+    r.status = "skipped";
+    r.summary = `${sourceLabel(sample.source)} · يحتاج المتصفح المخفي — بيانات المستخدمين قليلة (${n})، جرّب «الفحص العميق»`;
+  } else if (status === "down") {
+    r.status = "down";
+    r.summary = `${sourceLabel(sample.source)} · يفشل عند المستخدمين (${Math.round((c!.ok / n) * 100)}% من ${n})`;
+  } else {
+    r.status = "degraded";
+    r.summary = `${sourceLabel(sample.source)} · يعمل عبر المتصفح المخفي (${Math.round((c!.ok / n) * 100)}% عند المستخدمين)`;
+  }
+  return r;
+}
+
 /* ── manga sources ─────────────────────────────────────────────────────── */
 
 const MANGA_LABEL: Record<MangaSourceId, string> = { asq: "مانجا العاشق (3asq)", hijala: "حجالة", mangalik: "مانجا ليك", mangawy: "مانجاوي" };
@@ -311,21 +421,25 @@ const MANGA_LABEL: Record<MangaSourceId, string> = { asq: "مانجا العاش
 async function checkManga(id: MangaSourceId): Promise<HealthResult> {
   const t0 = Date.now(), steps: HealthStep[] = [];
   const src = MANGA_SOURCES[id];
-  const home = await step(steps, "الرئيسية", () => src.home(), (h) => {
-    const n = h.sections.reduce((sum, s) => sum + s.items.length, 0) + h.featured.length;
-    return n ? `${n} عنصر` : null;
-  }, { critical: true });
-  const search = await step(steps, "البحث", () => src.search("solo"), (c) => c.length ? `${c.length} نتيجة` : null);
+  const homeSteps: HealthStep[] = [], searchSteps: HealthStep[] = [];
+  const [home, search] = await Promise.all([
+    step(homeSteps, "الرئيسية", () => src.home(), (h) => {
+      const n = h.sections.reduce((sum, s) => sum + s.items.length, 0) + h.featured.length;
+      return n ? `${n} عنصر` : null;
+    }, { critical: true, timeoutMs: MANGA_STEP_TIMEOUT_MS }),
+    step(searchSteps, "البحث", () => src.search("solo"), (c) => c.length ? `${c.length} نتيجة` : null, { timeoutMs: MANGA_STEP_TIMEOUT_MS }),
+  ]);
+  steps.push(...homeSteps, ...searchSteps);
   const card = search?.[0] ?? home?.sections.flatMap((s) => s.items)[0] ?? home?.featured[0];
   if (!card) {
     skip(steps, "صفحة المانجا", "لا توجد عناصر");
     return finish(`manga:${id}`, "manga", MANGA_LABEL[id], "book-outline", steps, t0);
   }
-  const detail = await step(steps, "صفحة المانجا", () => src.detail(card.id), (d) => d.chapters.length ? `${d.chapters.length} فصل` : null, { critical: true });
+  const detail = await step(steps, "صفحة المانجا", () => src.detail(card.id), (d) => d.chapters.length ? `${d.chapters.length} فصل` : null, { critical: true, timeoutMs: MANGA_STEP_TIMEOUT_MS });
   const chapter = detail?.chapters.find((c: any) => !c.locked) ?? detail?.chapters[0];
   if (!chapter) skip(steps, "صفحات الفصل", "لا توجد فصول");
   else {
-    const reader = await step(steps, "صفحات الفصل", () => src.chapter(card.id, chapter.id), (r) => r.pages.length ? `${r.pages.length} صفحة` : null, { critical: true });
+    const reader = await step(steps, "صفحات الفصل", () => src.chapter(card.id, chapter.id), (r) => r.pages.length ? `${r.pages.length} صفحة` : null, { critical: true, timeoutMs: MANGA_STEP_TIMEOUT_MS });
     const page = reader?.pages[0];
     if (!page) skip(steps, "تحميل الصورة", "لا توجد صفحات");
     else {
@@ -368,7 +482,7 @@ async function checkAniList(): Promise<HealthResult> {
 async function checkJikan(): Promise<HealthResult> {
   const t0 = Date.now(), steps: HealthStep[] = [];
   await step(steps, "واجهة البيانات", async () => {
-    const r = await timedFetch("https://api.jikan.moe/v4/anime/21");
+    const r = await timedFetch("https://api.jikan.moe/v4/anime/21", {}, SERVICE_TIMEOUT_MS);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.json();
   }, (j: any) => j?.data?.mal_id ? "يستجيب" : null, { critical: true });
@@ -402,14 +516,38 @@ function sourceLabel(source: string): string {
   return source === "witanime" ? "WitAnime" : source === "anime4up" ? "Anime4up" : source === "anime3rb" ? "Anime3rb" : source;
 }
 
+type CrowdRow = Record<string, any>;
+
+async function fetchCrowdRows(): Promise<CrowdRow[]> {
+  if (!isSupabaseConfigured) return [];
+  try {
+    const { data } = await supabase.rpc("get_server_health");
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+function crowdByProvider(rows: readonly CrowdRow[]): Map<string, { ok: number; fail: number }> {
+  const m = new Map<string, { ok: number; fail: number }>();
+  for (const r of rows) {
+    const p = String(r.provider || "").toLowerCase();
+    if (!p) continue;
+    const acc = m.get(p) ?? { ok: 0, fail: 0 };
+    acc.ok += Number(r.ok) || 0;
+    acc.fail += Number(r.fail) || 0;
+    m.set(p, acc);
+  }
+  return m;
+}
+
 /** Crowd playback outcomes per source|provider + error-log volume per tag. */
-export async function fetchUserSignals(): Promise<HealthResult[]> {
+export async function fetchUserSignals(crowdRows?: readonly CrowdRow[]): Promise<HealthResult[]> {
   if (!isSupabaseConfigured) return [];
   const out: HealthResult[] = [];
   const now = Date.now();
   try {
-    const { data } = await supabase.rpc("get_server_health");
-    for (const r of (Array.isArray(data) ? data : []) as Record<string, any>[]) {
+    for (const r of crowdRows ?? await fetchCrowdRows()) {
       const ok = Number(r.ok) || 0, fail = Number(r.fail) || 0;
       const status = crowdStatus(ok, fail);
       if (status === "skipped") continue;
@@ -427,6 +565,13 @@ export async function fetchUserSignals(): Promise<HealthResult[]> {
       });
     }
   } catch {}
+  out.push(...await fetchLogSignals(now));
+  return out;
+}
+
+/** Error/warn volume per log tag over the last 24h (admin-only RPC). */
+async function fetchLogSignals(now = Date.now()): Promise<HealthResult[]> {
+  const out: HealthResult[] = [];
   try {
     const { data } = await supabase.rpc("admin_list_logs", { p_limit: 500, p_level: null });
     const cutoff = now - 86_400_000;
@@ -484,34 +629,103 @@ export const BASE_CHECK_COUNT = 3 + 4 + 4 + VIDEO_HOSTS.length;
 export async function runHealthChecks(handlers: {
   onResult?: (r: HealthResult) => void;
   onPlan?: (total: number) => void;
+  /** Also exercise the hidden-WebView fallbacks on this phone (slow). */
+  deep?: boolean;
 } = {}): Promise<HealthRun> {
   const startedAt = Date.now();
   const results: HealthResult[] = [];
   const push = (r: HealthResult) => { results.push(r); handlers.onResult?.(r); };
-  const ctx: Ctx = { servers: [] };
+  const crowdRows = fetchCrowdRows();
+  const ctx: Ctx = { servers: [], deep: !!handlers.deep, crowd: new Map(), deepHosts: {} };
 
   handlers.onPlan?.(BASE_CHECK_COUNT);
-  const signals = fetchUserSignals().then((rows) => rows.forEach(push));
+  const signals = crowdRows.then((rows) => fetchUserSignals(rows)).then((rows) => rows.forEach(push));
 
   // Phases, not one big burst: everything used to run at once (up to 8
   // checks sharing the network and the ONE hidden WebView), so timings — and
   // with them healthy/slow — depended on what else was running that moment.
   // Phase 1: anime sources + backend services (plain HTTP, light).
-  await pool<HealthResult>([
-    () => checkAnime4up(ctx), () => checkAnime3rb(ctx), () => checkWitanime(ctx),
+  // Manga + services don't depend on anything: start them right away.
+  const independent = pool<HealthResult>([
     () => checkSupabase(), () => checkAniList(), () => checkJikan(), () => checkExpoUpdates(),
+    ...(Object.keys(MANGA_SOURCES) as MangaSourceId[]).map((id) => () => checkManga(id)),
   ], 3, push);
-  // Phase 2: video hosts, from the servers phase 1 found (WebView-heavy).
+  // Anime sources, then video hosts from the servers they found — without
+  // waiting on the independent checks (a dead Jikan used to hold everything).
+  await pool<HealthResult>([() => checkAnime4up(ctx), () => checkAnime3rb(ctx), () => checkWitanime(ctx)], 3, push);
+  ctx.crowd = crowdByProvider(await crowdRows);
+  ctx.deepHosts = await readDeepHosts();
   const plan = pickHostSamples(ctx.servers);
   plan.filter((p) => !p.sample).forEach((p) => push(untestedHost(p.provider)));
-  await pool(plan.filter((p) => p.sample).map((p) => () => checkVideoHost(p.sample!)), 2, push);
-  // Phase 3: manga sources (mangalik leans on the WebView too).
-  await pool((Object.keys(MANGA_SOURCES) as MangaSourceId[]).map((id) => () => checkManga(id)), 2, push);
-  await signals;
+  // Quick scan does no WebView work for video; in a deep scan the WebView
+  // steps take turns (withWebViewTurn).
+  await pool(plan.filter((p) => p.sample).map((p) => () => checkVideoHost(p.sample!, ctx)), ctx.deep ? 2 : 4, push);
+  await Promise.all([independent, signals]);
+  if (ctx.deep) await saveDeepHosts(results);
 
   const run = { results, startedAt, finishedAt: Date.now() };
   AsyncStorage.setItem(CACHE_KEY, JSON.stringify(run)).catch(() => {});
   return run;
+}
+
+/* ── all users, live (no scan) ─────────────────────────────────────────── */
+
+export interface LiveHealth {
+  results: HealthResult[];
+  /** Users whose phones reported in the window. */
+  reporters: number;
+  hours: number;
+  fetchedAt: number;
+  error?: string;
+}
+
+const LIVE_CACHE_KEY = "@admin_health_live_v1";
+
+/**
+ * What every user's phone experienced (no scan anywhere): source page loads
+ * from report_app_health counters, video playback from the crowd server-health
+ * buckets, error-log volume per tag. `hours` = 2 ("now") or 24.
+ */
+export async function fetchLiveHealth(hours: 2 | 24): Promise<LiveHealth> {
+  const fetchedAt = Date.now();
+  if (!isSupabaseConfigured) return { results: [], reporters: 0, hours, fetchedAt, error: "Supabase غير مهيأ" };
+  const [appHealth, crowd, logs] = await Promise.all([
+    supabase.rpc("admin_app_health", { p_hours: hours }),
+    fetchCrowdRows(),
+    hours === 24 ? fetchLogSignals(fetchedAt) : Promise.resolve([] as HealthResult[]),
+  ]);
+  if (appHealth.error) return { results: [], reporters: 0, hours, fetchedAt, error: appHealth.error.message };
+  const rows = (appHealth.data ?? []) as Record<string, any>[];
+  const counters = new Map<string, LiveCounter>();
+  let reporters = 0;
+  for (const r of rows) {
+    counters.set(String(r.component), {
+      ok: Number(r.ok) || 0,
+      fail: Number(r.fail) || 0,
+      avgMs: typeof r.avg_ms === "number" ? r.avg_ms : null,
+    });
+    reporters = Math.max(reporters, Number(r.reporters_window) || 0);
+  }
+  // Crowd buckets: 24h totals, or the last-2h counters for "now".
+  const video = liveVideoResults(crowd.map((r) => ({
+    provider: String(r.provider || ""),
+    ok: hours === 24 ? Number(r.ok) || 0 : Number(r.recent_ok) || 0,
+    fail: hours === 24 ? Number(r.fail) || 0 : Number(r.recent_fail) || 0,
+    avgMs: typeof r.avg_ms === "number" ? r.avg_ms : null,
+  })), PROVIDER_LABEL, fetchedAt);
+  const live: LiveHealth = { results: [...liveSourceResults(counters, fetchedAt), ...video, ...logs], reporters, hours, fetchedAt };
+  AsyncStorage.setItem(LIVE_CACHE_KEY, JSON.stringify(live)).catch(() => {});
+  return live;
+}
+
+export async function readLastLiveHealth(): Promise<LiveHealth | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LIVE_CACHE_KEY);
+    const v = raw ? (JSON.parse(raw) as LiveHealth) : null;
+    return v && Array.isArray(v.results) ? v : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Last run, so the panel paints instantly on open. */

@@ -52,6 +52,7 @@ import { setupNotifications, requestNotificationPermission, addNotificationTapLi
 import { reportRecentEpisodes, syncEpisodeNotifications } from "../lib/notifications";
 import { startPresence, stopPresence, isAdmin } from "../lib/presence";
 import { startUsageSession, endUsageSession } from "../lib/usage";
+import { startHealthTelemetry, stopHealthTelemetry } from "../lib/healthTelemetry";
 import { startMangaCloudSync, flushMangaCloudSync } from "../lib/manga/cloud";
 import { getNotificationsEnabled } from "../lib/settings";
 import { toAnimeUrl } from "../lib/favorites";
@@ -134,14 +135,18 @@ function AuthGate() {
     if (AppState.currentState === "active") {
       startPresence(user).catch(() => {});
       startUsageSession(user).catch(() => {});
+      startHealthTelemetry();
     }
     const sub = AppState.addEventListener("change", (s) => {
       if (s === "active") {
         startPresence(user).catch(() => {});
         startUsageSession(user).catch(() => {});
+        startHealthTelemetry();
       } else {
         stopPresence().catch(() => {});
         endUsageSession().catch(() => {});
+        // One small batch of today's source outcomes for the admin health view.
+        stopHealthTelemetry();
         // The history push timer doesn't survive an app-kill — send the final
         // progress/completion now so the cloud (admin history, other devices)
         // can't lose a watched mark.

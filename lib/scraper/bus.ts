@@ -5,6 +5,7 @@
 // `enqueue()` and await the result.
 
 import { getSourceCandidates } from "./sourceDomains";
+import { recordTiming, hostLabel, type TimingOutcome } from "./timing";
 
 export type ScrapeJob = {
   id: string;
@@ -27,7 +28,28 @@ type Pending = {
   job: ScrapeJob;
   resolve: (value: any) => void;
   reject: (err: Error) => void;
+  claimedAt?: number;
 };
+
+// Timing record per finished WebView job (admin all-users health view, via
+// scraper/timing.ts → lib/healthTelemetry.ts). Same shape as the newer builds.
+function recordJob(p: Pending, outcome: TimingOutcome) {
+  const start = p.claimedAt ?? Date.now();
+  recordTiming({
+    kind: p.job.injectBefore || p.job.allFrames ? "resolve" : "webview",
+    host: hostLabel(p.job.url),
+    ms: Date.now() - start,
+    outcome,
+  });
+}
+
+function classifyFailure(message: string): TimingOutcome {
+  if (/cancel|supersed/i.test(message)) return "cancelled";
+  if (/timeout|timed out/i.test(message)) return "timeout";
+  if (/challenge/i.test(message)) return "cf";
+  if (/HTTP \d/.test(message)) return "http";
+  return "error";
+}
 
 let _seq = 0;
 const _queue: Pending[] = [];
@@ -58,6 +80,7 @@ export function _claimNext(): Pending | null {
   if (idx === -1) idx = 0;
   const next = _queue.splice(idx, 1)[0];
   if (!next) return null;
+  next.claimedAt = Date.now();
   _inFlight.set(next.job.id, next);
   return next;
 }
@@ -78,6 +101,7 @@ export function _resolve(id: string, value: any) {
   const p = _inFlight.get(id);
   if (!p) return;
   _inFlight.delete(id);
+  recordJob(p, "ok");
   p.resolve(value);
   _onChange?.();
 }
@@ -86,6 +110,7 @@ export function _reject(id: string, message: string) {
   const p = _inFlight.get(id);
   if (!p) return;
   _inFlight.delete(id);
+  recordJob(p, classifyFailure(message));
   p.reject(new Error(message));
   _onChange?.();
 }

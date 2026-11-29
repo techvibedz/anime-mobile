@@ -16,8 +16,8 @@ import { C, R, S } from "../../lib/theme";
 import { ScreenHeader } from "../../components/ScreenChrome";
 import { useReducedMotion } from "../../lib/motion";
 import {
-  BASE_CHECK_COUNT, agoLabel, formatMs, healthTotals, readLastHealthRun, runHealthChecks, sortResults,
-  type HealthGroupId, type HealthResult, type HealthStatus, type HealthStep,
+  BASE_CHECK_COUNT, agoLabel, fetchLiveHealth, formatMs, healthTotals, readLastHealthRun, readLastLiveHealth, runHealthChecks, sortResults,
+  type HealthGroupId, type HealthResult, type HealthStatus, type HealthStep, type LiveHealth,
 } from "../../lib/healthCheck";
 
 /* ── visual language ───────────────────────────────────────────────────── */
@@ -38,6 +38,17 @@ const GROUPS: { id: HealthGroupId; title: string; hint: string; icon: keyof type
   { id: "services", title: "الخدمات", hint: "الحسابات · البيانات · التحديثات", icon: "server-outline" },
   { id: "users", title: "تجربة المستخدمين", hint: "آخر 24 ساعة · للاطلاع فقط، لا تُحسب في النتيجة", icon: "people-outline" },
 ];
+
+/** Group hints in the all-users view (what the numbers are made of). */
+const LIVE_HINT: Partial<Record<HealthGroupId, string>> = {
+  anime: "تحميل الصفحات على أجهزة المستخدمين · المباشر + الاحتياطي",
+  video: "نتيجة التشغيل الفعلية عند المستخدمين",
+  manga: "تحميل صفحات المانجا على أجهزة المستخدمين",
+  users: "سجل الأخطاء آخر 24 ساعة · للاطلاع فقط، لا تُحسب",
+};
+
+type Mode = "live" | "device";
+const LIVE_REFRESH_MS = 60_000;
 
 const HEADLINE: Record<HealthStatus, string> = {
   ok: "كل الأنظمة تعمل",
@@ -75,14 +86,23 @@ export default function HealthScreen() {
   const runningRef = useRef(false);
   const resultsRef = useRef<HealthResult[]>([]);
   resultsRef.current = results;
+  const [deepRun, setDeepRun] = useState(false);
+
+  // All-users live view (default): no scan, just what users' phones reported.
+  const [mode, setMode] = useState<Mode>("live");
+  const [win, setWin] = useState<2 | 24>(2);
+  const [live, setLive] = useState<LiveHealth | null>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const deviceOpened = useRef(false);
 
   useEffect(() => {
     if (ready && !admin) router.replace("/(tabs)");
   }, [ready, admin]);
 
-  const run = useCallback(async () => {
+  const run = useCallback(async (deep = false) => {
     if (runningRef.current) return;
     runningRef.current = true;
+    setDeepRun(deep);
     const before = healthTotals(resultsRef.current);
     setPrevious(before.total ? before.score : null);
     setRunning(true);
@@ -91,6 +111,7 @@ export default function HealthScreen() {
     setPlanned(BASE_CHECK_COUNT);
     try {
       const done = await runHealthChecks({
+        deep,
         onResult: (r) => setResults((prev) => [...prev.filter((p) => p.id !== r.id), r]),
         onPlan: (total) => setPlanned(total),
       });
@@ -101,9 +122,11 @@ export default function HealthScreen() {
     }
   }, []);
 
-  // Paint the last run instantly; re-run automatically when it's stale.
+  // Device tab: paint the last scan instantly; scan only when the tab is first
+  // opened and the last scan is stale (the live tab needs no scan at all).
   useEffect(() => {
-    if (!admin) return;
+    if (!admin || mode !== "device" || deviceOpened.current) return;
+    deviceOpened.current = true;
     let alive = true;
     readLastHealthRun().then((last) => {
       if (!alive) return;
@@ -111,7 +134,28 @@ export default function HealthScreen() {
       if (!last || Date.now() - last.finishedAt > 10 * 60_000) void run();
     });
     return () => { alive = false; };
-  }, [admin, run]);
+  }, [admin, mode, run]);
+
+  const loadLive = useCallback(async (hours: 2 | 24) => {
+    setLiveLoading(true);
+    try {
+      setLive(await fetchLiveHealth(hours));
+    } catch {} finally {
+      setLiveLoading(false);
+    }
+  }, []);
+
+  // Live tab: cached copy first, then fresh; refresh every minute while shown.
+  useEffect(() => {
+    if (!admin) return;
+    readLastLiveHealth().then((cached) => { if (cached) setLive((cur) => cur ?? cached); });
+  }, [admin]);
+  useEffect(() => {
+    if (!admin || mode !== "live") return;
+    void loadLive(win);
+    const iv = setInterval(() => void loadLive(win), LIVE_REFRESH_MS);
+    return () => clearInterval(iv);
+  }, [admin, mode, win, loadLive]);
 
   // Keep "قبل N د" labels fresh.
   useEffect(() => {
@@ -119,17 +163,18 @@ export default function HealthScreen() {
     return () => clearInterval(iv);
   }, []);
 
-  const totals = useMemo(() => healthTotals(results), [results]);
+  const shown = mode === "live" ? (live?.results ?? []) : results;
+  const totals = useMemo(() => healthTotals(shown), [shown]);
   const byGroup = useMemo(() => {
     const m = new Map<HealthGroupId, HealthResult[]>();
     for (const g of GROUPS) m.set(g.id, []);
-    for (const r of results) {
+    for (const r of shown) {
       if (filter !== "all" && r.status !== filter) continue;
       m.get(r.group)?.push(r);
     }
     for (const [k, v] of m) m.set(k, sortResults(v));
     return m;
-  }, [results, filter]);
+  }, [shown, filter]);
   const toggle = useCallback((id: string) => setOpen((cur) => (cur === id ? null : id)), []);
 
   if (!admin) return null;
@@ -137,6 +182,12 @@ export default function HealthScreen() {
   const counted = results.filter((r) => r.group !== "users").length;
   const progress = running ? Math.min(1, counted / Math.max(planned, 1)) : 1;
   const anyVisible = [...byGroup.values()].some((v) => v.length);
+  const isLive = mode === "live";
+  const liveSub = live?.error
+    ? "تعذّر التحديث — تُعرض آخر بيانات محفوظة إن وجدت"
+    : live
+    ? `${live.reporters} مستخدم أرسل بيانات · ${win === 2 ? "آخر ساعتين" : "آخر 24 ساعة"} · ${liveLoading ? "جارٍ التحديث…" : `حُدّث ${agoLabel(live.fetchedAt)}`}`
+    : liveLoading ? "جارٍ جلب بيانات المستخدمين…" : "لا توجد بيانات بعد";
 
   return (
     <View style={[st.root, { paddingTop: insets.top }]}>
@@ -144,21 +195,91 @@ export default function HealthScreen() {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 48 }}
-        refreshControl={<RefreshControl refreshing={false} onRefresh={() => void run()} tintColor={C.accent} />}
+        refreshControl={<RefreshControl refreshing={false} onRefresh={() => void (isLive ? loadLive(win) : run())} tintColor={C.accent} />}
       >
-        <Hero
-          status={running && !results.length ? "skipped" : totals.overall}
-          score={totals.score}
-          previous={previous}
-          totals={totals}
-          running={running}
-          progress={progress}
-          checked={counted}
-          planned={planned}
-          lastRunAt={lastRunAt}
-          reduced={reduced}
-          onRun={() => void run()}
-        />
+        <View style={st.tabs}>
+          {([["device", "فحص من جهازي", "phone-portrait-outline"], ["live", "كل المستخدمين", "people-outline"]] as const).map(([key, label, icon]) => {
+            const active = mode === key;
+            return (
+              <Pressable
+                key={key}
+                onPress={() => { setMode(key); setFilter("all"); setOpen(null); }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                style={({ pressed }) => [st.tab, active && st.tabActive, pressed && st.pressed]}
+              >
+                {key === "live" ? <View style={[st.liveDot, !active && { backgroundColor: C.textMuted }]} /> : null}
+                <Text style={[st.tabText, active && st.tabTextActive]} numberOfLines={1}>{label}</Text>
+                <Ionicons name={icon} size={15} color={active ? C.text : C.textMuted} />
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {isLive ? (
+          <Hero
+            status={!live && liveLoading ? "skipped" : totals.overall}
+            headlineOverride={!liveLoading && !totals.total ? "لا توجد بيانات كافية بعد" : undefined}
+            score={totals.score}
+            previous={null}
+            totals={totals}
+            running={!live && liveLoading}
+            progress={1}
+            checked={0}
+            planned={0}
+            lastRunAt={live?.fetchedAt ?? null}
+            reduced={reduced}
+            onRun={() => void loadLive(win)}
+            eyebrow="كل المستخدمين · مباشر"
+            sub={liveSub}
+            runLabel="تحديث الآن"
+            busy={liveLoading}
+          />
+        ) : (
+          <Hero
+            status={running && !results.length ? "skipped" : totals.overall}
+            score={totals.score}
+            previous={previous}
+            totals={totals}
+            running={running}
+            progress={progress}
+            checked={counted}
+            planned={planned}
+            lastRunAt={lastRunAt}
+            reduced={reduced}
+            onRun={() => void run(false)}
+            eyebrow={deepRun ? "فحص عميق من هذا الجهاز" : "فحص سريع من هذا الجهاز"}
+          />
+        )}
+
+        {isLive ? (
+          <View style={st.windowRow}>
+            {([[24, "24 ساعة"], [2, "آخر ساعتين"]] as const).map(([h, label]) => (
+              <Pressable
+                key={h}
+                onPress={() => setWin(h)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: win === h }}
+                style={({ pressed }) => [st.winChip, win === h && st.winChipActive, pressed && st.pressed]}
+              >
+                <Text style={[st.winText, win === h && st.winTextActive]}>{label}</Text>
+              </Pressable>
+            ))}
+            <Text style={st.windowLabel}>الفترة</Text>
+          </View>
+        ) : !running ? (
+          <Pressable onPress={() => void run(true)} accessibilityRole="button" style={({ pressed }) => [st.deepBtn, pressed && st.pressed]}>
+            <Text style={st.deepText}>فحص عميق (أبطأ) — يختبر المسارات الاحتياطية على هذا الجهاز</Text>
+            <Ionicons name="flask-outline" size={15} color={C.accent} />
+          </Pressable>
+        ) : null}
+
+        {isLive && live?.error ? (
+          <View style={st.banner}>
+            <Text style={st.bannerText}>تعذّر جلب بيانات المستخدمين: {live.error}</Text>
+            <Ionicons name="cloud-offline-outline" size={16} color={TONE.down.color} />
+          </View>
+        ) : null}
 
         <View style={st.chips}>
           {/* Reversed so "الكل" sits on the reading (right) edge of the LTR row. */}
@@ -184,28 +305,30 @@ export default function HealthScreen() {
 
         {GROUPS.map((g) => {
           const rows = byGroup.get(g.id) ?? [];
-          const pending = running && !rows.length && filter === "all";
+          const pending = !isLive && running && !rows.length && filter === "all";
           if (!rows.length && !pending) return null;
           return (
             <View key={g.id} style={st.group}>
-              <GroupHeader group={g} rows={rows} />
+              <GroupHeader group={g} rows={rows} hint={isLive ? LIVE_HINT[g.id] : undefined} />
               {rows.map((r) => <CheckCard key={r.id} result={r} open={open === r.id} onToggle={toggle} />)}
               {pending ? <PendingCard label={g.id === "video" ? "ينتظر نتائج مصادر الأنمي…" : g.id === "manga" ? "بالدور بعد سيرفرات الفيديو…" : "جارٍ الفحص…"} /> : null}
             </View>
           );
         })}
 
-        {!running && !anyVisible ? (
+        {!(isLive ? liveLoading : running) && !anyVisible ? (
           <View style={st.empty}>
             <View style={st.emptyIcon}><Ionicons name={filter === "all" ? "pulse-outline" : "checkmark-done-outline"} size={34} color={C.mint} /></View>
             <Text style={st.emptyTitle}>{filter === "all" ? "لا توجد نتائج بعد" : "لا شيء هنا"}</Text>
-            <Text style={st.emptySub}>{filter === "all" ? "اضغط «فحص الآن» لتشغيل كل الاختبارات." : "لا توجد فحوصات بهذه الحالة في آخر تشغيل."}</Text>
+            <Text style={st.emptySub}>{filter !== "all" ? "لا توجد فحوصات بهذه الحالة." : isLive ? "تصل البيانات من أجهزة المستخدمين بعد تحديث التطبيق وأثناء استخدامهم له." : "اضغط «فحص الآن» لتشغيل كل الاختبارات."}</Text>
           </View>
         ) : null}
 
         <View style={st.note}>
           <Text style={st.noteText}>
-            تعمل الفحوصات من هذا الجهاز وعبر شبكته، بنفس مسارات التطبيق التي يستخدمها المستخدمون. «بطيء» يعني أنه يعمل لكن ببطء أو عبر المسار الاحتياطي.
+            {isLive
+              ? "«كل المستخدمين» لا يشغّل أي فحص على أجهزتهم: يعدّ التطبيق فقط نتيجة ما يفعله المستخدم أصلًا (تحميل الصفحات، التشغيل) ويرسل ملخصًا صغيرًا كل بضع دقائق. «بيانات قليلة» تعني أن عدد المحاولات أقل من أن يُحكم عليه."
+              : "الفحص السريع يعمل من هذا الجهاز بنفس مسارات التطبيق، ويستخدم بيانات المستخدمين للسيرفرات التي تحتاج المتصفح المخفي. الفحص العميق يختبرها فعليًا على هذا الجهاز (أبطأ). «بطيء» = يعمل لكن ببطء أو عبر المسار الاحتياطي."}
           </Text>
           <Ionicons name="information-circle-outline" size={16} color={C.textMuted} />
         </View>
@@ -216,7 +339,13 @@ export default function HealthScreen() {
 
 /* ── hero ──────────────────────────────────────────────────────────────── */
 
-function Hero({ status, score, previous, totals, running, progress, checked, planned, lastRunAt, reduced, onRun }: {
+function Hero({ status, score, previous, totals, running, progress, checked, planned, lastRunAt, reduced, onRun, eyebrow, sub: subOverride, runLabel, busy, headlineOverride }: {
+  headlineOverride?: string;
+  eyebrow?: string;
+  sub?: string;
+  runLabel?: string;
+  /** Refreshing in the background (live tab): button disabled, score kept. */
+  busy?: boolean;
   status: HealthStatus;
   score: number;
   previous: number | null;
@@ -248,10 +377,10 @@ function Hero({ status, score, previous, totals, running, progress, checked, pla
   }, [progress, reduced, bar]);
 
   const total = Math.max(totals.total, 1);
-  const headline = running ? (totals.total ? "جارٍ الفحص…" : "جارٍ تشغيل الفحوصات…") : HEADLINE[status];
-  const sub = running
+  const headline = running ? (totals.total ? "جارٍ الفحص…" : "جارٍ تشغيل الفحوصات…") : headlineOverride ?? HEADLINE[status];
+  const sub = subOverride ?? (running
     ? `${checked} من ${planned} فحص · تظهر النتيجة عند الانتهاء`
-    : lastRunAt ? `آخر فحص ${agoLabel(lastRunAt)} · ${totals.total} فحص` : "لم يتم تشغيل أي فحص";
+    : lastRunAt ? `آخر فحص ${agoLabel(lastRunAt)} · ${totals.total} فحص` : "لم يتم تشغيل أي فحص");
   const delta = !running && previous != null && totals.total ? score - previous : null;
 
   return (
@@ -260,7 +389,7 @@ function Hero({ status, score, previous, totals, running, progress, checked, pla
 
       <View style={st.heroTop}>
         <View style={st.heroText}>
-          <Text style={[st.heroEyebrow, { color: tone.color }]}>حالة التطبيق</Text>
+          <Text style={[st.heroEyebrow, { color: tone.color }]}>{eyebrow ?? "حالة التطبيق"}</Text>
           <Text style={st.heroTitle}>{headline}</Text>
           <Text style={st.heroSub}>{sub}</Text>
           {delta != null ? (
@@ -288,7 +417,7 @@ function Hero({ status, score, previous, totals, running, progress, checked, pla
           <View pointerEvents="none" style={[st.orbHalo, { borderColor: tone.color + "26" }]} />
           <View style={[st.orb, { borderColor: tone.color, backgroundColor: tone.soft }]}>
             {running ? (
-              checked ? (
+              checked && planned ? (
                 <>
                   <Text style={[st.orbScore, st.orbProgress]}>{Math.round(progress * 100)}</Text>
                   <Text style={st.orbUnit}>٪ تقدّم</Text>
@@ -323,19 +452,24 @@ function Hero({ status, score, previous, totals, running, progress, checked, pla
 
       <Pressable
         onPress={onRun}
-        disabled={running}
+        disabled={running || busy}
         accessibilityRole="button"
-        accessibilityLabel={running ? "جارٍ الفحص" : "فحص الآن"}
-        style={({ pressed }) => [st.runBtn, running && st.runBtnBusy, pressed && st.pressed]}
+        accessibilityLabel={running ? "جارٍ الفحص" : runLabel ?? "فحص الآن"}
+        style={({ pressed }) => [st.runBtn, (running || busy) && st.runBtnBusy, pressed && st.pressed]}
       >
-        {running ? (
+        {busy && !running ? (
+          <>
+            <ActivityIndicator size="small" color={C.accent} />
+            <Text style={st.runTextBusy}>جارٍ التحديث…</Text>
+          </>
+        ) : running && planned ? (
           <>
             <Animated.View style={[st.runFill, { width: bar.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }) }]} />
             <Text style={st.runTextBusy}>جارٍ الفحص · {Math.round(progress * 100)}٪</Text>
           </>
         ) : (
           <>
-            <Text style={st.runText}>فحص الآن</Text>
+            <Text style={st.runText}>{runLabel ?? "فحص الآن"}</Text>
             <Ionicons name="refresh" size={18} color={C.textOnAccent} />
           </>
         )}
@@ -357,20 +491,22 @@ function Legend({ status, n }: { status: HealthStatus; n: number }) {
 
 /* ── groups + cards ────────────────────────────────────────────────────── */
 
-function GroupHeader({ group, rows }: { group: (typeof GROUPS)[number]; rows: HealthResult[] }) {
+function GroupHeader({ group, rows, hint }: { group: (typeof GROUPS)[number]; rows: HealthResult[]; hint?: string }) {
   const bad = rows.filter((r) => r.status === "down").length;
   const slow = rows.filter((r) => r.status === "degraded").length;
-  const worst: HealthStatus = bad ? "down" : slow ? "degraded" : rows.length ? "ok" : "skipped";
+  const good = rows.filter((r) => r.status === "ok").length;
+  // Only judged rows count: a group of "not enough data" cards is neutral, not green.
+  const worst: HealthStatus = bad ? "down" : slow ? "degraded" : good ? "ok" : "skipped";
   return (
     <View style={st.groupHead}>
       <View style={st.groupCounts}>
         {bad ? <MiniCount status="down" n={bad} /> : null}
         {slow ? <MiniCount status="degraded" n={slow} /> : null}
-        {!bad && !slow && rows.length ? <MiniCount status="ok" n={rows.length} /> : null}
+        {!bad && !slow && good ? <MiniCount status="ok" n={good} /> : null}
       </View>
       <View style={st.groupText}>
         <Text style={st.groupTitle}>{group.title}</Text>
-        <Text style={st.groupHint} numberOfLines={1}>{group.hint}</Text>
+        <Text style={st.groupHint} numberOfLines={1}>{hint ?? group.hint}</Text>
       </View>
       <View style={[st.groupIcon, { backgroundColor: TONE[worst].soft }]}>
         <Ionicons name={group.icon} size={18} color={worst === "skipped" ? C.accent : TONE[worst].color} />
@@ -394,19 +530,21 @@ const CheckCard = memo(function CheckCard({ result, open, onToggle }: {
   onToggle: (id: string) => void;
 }) {
   const tone = TONE[result.status];
+  // All-users cards with too few attempts say so, rather than "not scanned".
+  const label = result.status === "skipped" && result.id.startsWith("live:") ? "بيانات قليلة" : tone.label;
   return (
     <Pressable
       onPress={() => onToggle(result.id)}
       accessibilityRole="button"
       accessibilityState={{ expanded: open }}
-      accessibilityLabel={`${result.title}: ${tone.label}`}
+      accessibilityLabel={`${result.title}: ${label}`}
       style={({ pressed }) => [st.card, open && { borderColor: tone.color + "66" }, pressed && st.pressed]}
     >
       <View style={[st.cardEdge, { backgroundColor: tone.color }]} />
       <View style={st.cardRow}>
         <View style={st.cardSide}>
           <View style={[st.pill, { backgroundColor: tone.soft }]}>
-            <Text style={[st.pillText, { color: tone.color }]}>{tone.label}</Text>
+            <Text style={[st.pillText, { color: tone.color }]}>{label}</Text>
             <View style={[st.pillDot, { backgroundColor: tone.color }]} />
           </View>
           {result.ms ? <Text style={st.cardMs}>{formatMs(result.ms)}</Text> : null}
@@ -465,6 +603,26 @@ const ROW = { flexDirection: "row" as const, alignItems: "center" as const, dire
 
 const st = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
+
+  tabs: { ...ROW, gap: 6, padding: 4, borderRadius: R.lg, backgroundColor: C.surfaceContainer, borderWidth: 1, borderColor: C.borderSoft, marginBottom: 14 },
+  tab: { ...ROW, flex: 1, justifyContent: "center", gap: 6, minHeight: 44, borderRadius: R.md, paddingHorizontal: 8 },
+  tabActive: { backgroundColor: C.surfaceElevated, borderWidth: 1, borderColor: C.borderLight },
+  tabText: { color: C.textMuted, fontFamily: "Cairo_600SemiBold", fontSize: 12, lineHeight: 20, flexShrink: 1 },
+  tabTextActive: { color: C.text, fontFamily: "Cairo_700Bold" },
+  liveDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: C.success },
+
+  windowRow: { ...ROW, justifyContent: "flex-end", gap: 8, marginBottom: 16 },
+  windowLabel: { color: C.textMuted, fontFamily: "Cairo_600SemiBold", fontSize: 12, lineHeight: 20 },
+  winChip: { minHeight: 34, paddingHorizontal: 12, justifyContent: "center", borderRadius: R.pill, backgroundColor: C.surfaceCard, borderWidth: 1, borderColor: C.border },
+  winChipActive: { backgroundColor: C.accentSoft, borderColor: C.accent },
+  winText: { color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 12, lineHeight: 20 },
+  winTextActive: { color: C.text },
+
+  deepBtn: { ...ROW, justifyContent: "flex-end", gap: 6, marginBottom: 16, paddingVertical: 6 },
+  deepText: { color: C.accent, fontFamily: "Cairo_600SemiBold", fontSize: 12, lineHeight: 20, textAlign: "right", flexShrink: 1 },
+
+  banner: { ...ROW, gap: 8, padding: 12, borderRadius: R.md, backgroundColor: "rgba(255,107,107,0.12)", marginBottom: 16 },
+  bannerText: { flex: 1, color: C.textSoft, fontFamily: "Cairo_500Medium", fontSize: 12, lineHeight: 20, textAlign: "right" },
   pressed: { opacity: 0.75 },
 
   hero: {

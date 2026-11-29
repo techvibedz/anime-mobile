@@ -40,7 +40,7 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
   };
   const context = vm.createContext({
     exports: {}, URL, Date: lateUp4 ? { now: () => clock } : Date, Promise, setTimeout, clearTimeout, console, ...providers, ...cache,
-    ...sourceIdentity, subscribeWitProgress: () => () => {},
+    ...sourceIdentity, subscribeWitProgress: () => () => {}, subscribeWitanimePartial: () => () => {},
     completeVideoServerRequests: cache.createRequestCache(0),
     completeVideoServerHubs: new Map(),
     // The cross-source Witanime lookup remembers the anime page a title search

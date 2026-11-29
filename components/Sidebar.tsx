@@ -132,6 +132,7 @@ function Sidebar() {
       { icon: "share-social-outline", label: t.shareApp },
     ] },
     ...(admin ? [{ title: t.sidebarAdmin, items: [
+      { icon: "fitness-outline" as const, label: t.healthTitle, path: "/admin/health", match: "/admin/health" },
       { icon: "pulse-outline" as const, label: t.liveUsersTitle, path: "/live", match: "/live" },
       { icon: "stats-chart-outline" as const, label: t.usersTitle, path: "/users", match: "/users" },
       { icon: "chatbubbles-outline" as const, label: t.chatMenuAdmin, path: "/admin/chats", match: "/admin/chats" },

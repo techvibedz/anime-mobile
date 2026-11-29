@@ -638,6 +638,7 @@ export const ar = {
   chatMenuUser: "رسائل المشرف",        // sidebar entry shown to regular users
   chatMenuAdmin: "المحادثات",          // sidebar entry shown to the admin
   logsTitle: "سجل الأخطاء",             // sidebar entry — admin remote logs viewer
+  healthTitle: "صحة التطبيق",           // sidebar entry — admin live health panel (app/admin/health)
   chatAdminInboxTitle: "المحادثات",
   chatAdminInboxSub: "محادثات مفتوحة مع المستخدمين للتواصل والمتابعة.",
   chatAdminOpenWithUser: "محادثة مع المستخدم",

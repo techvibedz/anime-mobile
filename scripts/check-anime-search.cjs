@@ -11,7 +11,7 @@ const compile = (source) => ts.transpileModule(source, {
 }).outputText;
 function load(file, imports = {}, globals = {}) {
   const ctx = { exports: {}, URL, AbortController, setTimeout, clearTimeout, ...globals,
-    require(name) { assert.ok(name in imports, `unexpected import ${name}`); return imports[name]; } };
+    require(name) { if (/up4Mirror$/.test(name) && !(name in imports)) return load('lib/scraper/up4Mirror.ts'); assert.ok(name in imports, `unexpected import ${name}`); return imports[name]; } };
   vm.runInNewContext(compile(fs.readFileSync(file, 'utf8')), ctx);
   return ctx.exports;
 }

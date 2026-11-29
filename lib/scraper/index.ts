@@ -1,4 +1,5 @@
 import { enqueue } from "./bus";
+import { isAnime4upUrl } from "./sourceDomains";
 import {
   fetchWitListingDirect,
   fetchAnime4upRecentPageDirect,
@@ -81,7 +82,7 @@ export type RawDetail = {
 };
 
 export async function scrapeEpisodesPage(animeUrl: string, priority = false) {
-  const is4up = /anime4up/i.test(animeUrl);
+  const is4up = isAnime4upUrl(animeUrl);
   const isWit = /witanime\./i.test(animeUrl);
   // Static HTML carries the full detail in <1s; the WebView render below is
   // only the fallback (unknown layout, CF challenge, network failure).

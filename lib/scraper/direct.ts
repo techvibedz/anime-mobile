@@ -20,6 +20,7 @@ import { A3RB_CATALOG_SEED } from "./a3rbCatalogSeed";
 import { remoteLog } from "../remoteLog";
 import { classifyProvider, classifyProviderWithName, probeMediaUrl, videoPlaybackHeaders, VIDEO_USER_AGENT as BROWSER_UA } from "../videoProviders";
 import {
+  canonicalSourceUrl,
   candidateForAttempt,
   clearSourcePreference,
   getSourceCandidates,
@@ -611,7 +612,7 @@ function parseHomeSlides(html: string): { featured: WitHomeFeatured[]; episodes:
   while ((m = re.exec(html))) {
     const tag = m[1] || "";
     const body = m[2] || "";
-    const href = (tag.match(/\bhref=["']([^"']+)["']/i)?.[1] || "").trim();
+    const href = canonicalSourceUrl((tag.match(/\bhref=["']([^"']+)["']/i)?.[1] || "").trim());
     if (!href || seen.has(href)) continue;
     seen.add(href);
     const fullTitle = htmlDecode(
@@ -1306,7 +1307,7 @@ export async function searchAnime4upDirect(
     const cardTitle = (m[2] || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
     if (!href || href.indexOf("/anime/") < 0 || !cardTitle) continue;
     const s = tm_score(scoreTitle, cardTitle);
-    if (s > best.score) best = { url: href.indexOf("http") === 0 ? href : UP4_BASE + href, score: s };
+    if (s > best.score) best = { url: up4AbsoluteUrl(href), score: s };
   }
   // Fallback: if the card markup didn't match (layout drift), scan every
   // /anime/ anchor and score it by its link text — failing that, by the
@@ -1318,7 +1319,7 @@ export async function searchAnime4upDirect(
     while ((a = are.exec(html))) {
       let href = (a[1] || "").trim();
       if (!href) continue;
-      if (href.indexOf("http") !== 0) href = UP4_BASE + (href.charAt(0) === "/" ? "" : "/") + href;
+      href = up4AbsoluteUrl(href);
       if (seen.has(href)) continue;
       seen.add(href);
       let label = (a[2] || "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
@@ -1358,7 +1359,7 @@ export async function searchAnime4upDirectList(
     if (!tm) continue;
     let href = (tm[1] || "").trim();
     if (href.indexOf("/anime/") < 0) continue;
-    if (href.indexOf("http") !== 0) href = UP4_BASE + (href.charAt(0) === "/" ? "" : "/") + href;
+    href = up4AbsoluteUrl(href);
     if (seen.has(href)) continue;
     const title = htmlDecode((tm[2] || "").replace(/<[^>]+>/g, ""));
     if (!title) continue;
@@ -1401,7 +1402,7 @@ function parseAnime4upCards(
     if (!tm) continue;
     let href = (tm[1] || "").trim();
     if (href.indexOf("/anime/") < 0) continue;
-    if (href.indexOf("http") !== 0) href = UP4_BASE + (href.charAt(0) === "/" ? "" : "/") + href;
+    href = up4AbsoluteUrl(href);
     if (seen.has(href)) continue;
     const title = htmlDecode((tm[2] || "").replace(/<[^>]+>/g, ""));
     if (!title) continue;
@@ -1446,8 +1447,11 @@ export function parseAnime4upHomeHtml(html: string): WitHome | null {
   return featured.length || episodes.length || animes.length ? { featured, animes, episodes } : null;
 }
 
+// Every anime4up link the app keeps goes through here: the live pages link the
+// rotating *.shop mirror, which must never leak into app state (it fails every
+// "is this anime4up?" check and goes stale when the mirror rotates).
 function up4AbsoluteUrl(href: string): string {
-  try { return new URL(htmlDecode(href), UP4_BASE).toString(); }
+  try { return canonicalSourceUrl(new URL(htmlDecode(href), UP4_BASE).toString()); }
   catch { return htmlDecode(href); }
 }
 
@@ -1688,7 +1692,7 @@ export function parseUp4Episodes(
     if (!hrefM) continue;
     let href = (hrefM[1] || "").trim();
     if (!href) continue;
-    if (href.indexOf("http") !== 0) href = href.indexOf("//") === 0 ? "https:" + href : UP4_BASE + (href.charAt(0) === "/" ? "" : "/") + href;
+    href = up4AbsoluteUrl(href.indexOf("//") === 0 ? "https:" + href : href);
     if (seen.has(href)) continue;
     const titleM = tag.match(/\btitle=["']([^"']*)["']/i);
     const title = titleM ? titleM[1] : undefined;
@@ -2160,6 +2164,7 @@ async function resolveWitManifestServers(
   html: string,
   episodeUrl: string,
   cookie: string,
+  onServer?: (servers: RawServer[]) => void,
 ): Promise<RawServer[]> {
   const config = parseWitPlayerConfig(html, episodeUrl);
   if (!config) return [];
@@ -2221,12 +2226,22 @@ async function resolveWitManifestServers(
     }
     // A rejected gate bounces back to WitAnime itself — that is not a server.
     if (!target || new URL(target).origin === origin) { resolved.push(null); continue; }
-    resolved.push({
+    const server: RawServer = {
       id: entry.token,
       name: `${entry.label} ${entry.quality}`.trim(),
       iframeUrl: target,
       provider: classifyProvider(target),
-    });
+    };
+    resolved.push(server);
+    // The walk is deliberately serial (WitAnime 429s bursts), ~2-3s per entry.
+    // Hand each server out as soon as it resolves so the picker shows the
+    // first one in seconds instead of after the whole walk.
+    if (onServer) {
+      try {
+        onServer(resolved.filter((r, i): r is RawServer =>
+          !!r && resolved.findIndex((o) => o?.iframeUrl === r.iframeUrl) === i));
+      } catch {}
+    }
   }
   const servers: RawServer[] = [];
   for (const server of resolved) {
@@ -2243,6 +2258,7 @@ async function resolveWitManifestServers(
 export async function scrapeWitanimeEpisodePageDirect(
   episodeUrl: string,
   onProgress?: () => void,
+  onServers?: (servers: RawServer[]) => void,
 ): Promise<{ servers: RawServer[]; episodeTitle: string; animeTitle: string } | null> {
   if (isWitRateLimited()) return null;
   const base = await getWitBase();
@@ -2268,7 +2284,7 @@ export async function scrapeWitanimeEpisodePageDirect(
   // Page in hand: the manifest walk below is progressing, not hanging.
   onProgress?.();
   const servers = parseWitServers(html);
-  if (servers.length === 0) servers.push(...await resolveWitManifestServers(html, resolvedEpisodeUrl, page ? witSessionCookie(page.response) : ""));
+  if (servers.length === 0) servers.push(...await resolveWitManifestServers(html, resolvedEpisodeUrl, page ? witSessionCookie(page.response) : "", onServers));
   if (servers.length === 0) return null;
   const deent = (s: string) =>
     s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;/g, "'")

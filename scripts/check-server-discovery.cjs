@@ -7,13 +7,20 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 function loadPure(file, modules = {}, globals = {}) {
   const ctx = vm.createContext({ exports: {}, URL, AbortController, setTimeout, clearTimeout,
-    require: (name) => { assert.ok(name in modules, 'unexpected import: ' + name); return modules[name]; }, ...globals });
+    require: (name) => { if (/up4Mirror$/.test(name) && !(name in modules)) return loadPure(path.join(root, 'lib/scraper/up4Mirror.ts')); assert.ok(name in modules, 'unexpected import: ' + name); return modules[name]; }, ...globals });
   vm.runInContext(ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, ctx);
   return ctx.exports;
 }
 const cache = loadPure(path.join(root, 'lib/requestCache.ts'));
+// Source identity + anime4up mirror canonicalization (the real modules).
+const sourceIdentity = (() => {
+  const d = loadPure(path.join(root, 'lib/scraper/sourceDomains.ts'), {
+    '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+  });
+  return { canonicalSourceUrl: d.canonicalSourceUrl, identifySource: d.identifySource, isAnime4upUrl: d.isAnime4upUrl };
+})();
 async function check(project, desktop, primarySource, missingWit = false, witCache = new Map(), noTitle = false, lateUp4 = false) {
   const lib = path.join(project, desktop ? 'src/lib' : 'lib');
   const text = fs.readFileSync(path.join(lib, 'api.ts'), 'utf8');
@@ -33,6 +40,7 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
   };
   const context = vm.createContext({
     exports: {}, URL, Date: lateUp4 ? { now: () => clock } : Date, Promise, setTimeout, clearTimeout, console, ...providers, ...cache,
+    ...sourceIdentity, subscribeWitProgress: () => () => {},
     completeVideoServerRequests: cache.createRequestCache(0),
     completeVideoServerHubs: new Map(),
     // The cross-source Witanime lookup remembers the anime page a title search
@@ -267,6 +275,7 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
     serverRequests: cache.createRequestCache(21_600_000),
     readCache: async () => stale, writeCache: () => { persisted++; },
     fetchVideoServersFresh: async () => { freshLoads++; return stale; },
+    ...sourceIdentity,
   });
   vm.runInContext(ts.transpileModule(fetchServers, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, caching);
   await caching.exports.fetchVideoServers('https://witanime.site/watch/show/7');
@@ -274,6 +283,33 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
   assert.equal(freshLoads, 2, 'session gates must be refreshed on each new watch visit');
   assert.equal(persisted, 0, 'session gates must not be stored as six-hour embeds');
   console.log('WitAnime session gates bypass both server-list caches');
+  // Regression (2026-11-29): anime4up links its rotating *.shop mirror. Such an
+  // episode used to be scraped as witanime (60s WebView fallback) and its
+  // servers labeled "witanime". It must take the anime4up path and label.
+  {
+    const fresh = apiAst.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'fetchVideoServersFresh').getText(apiAst);
+    const scraped = [];
+    const up4Server = { name: 'anime4up1 [FHD]', provider: 'anime4upcdn', iframeUrl: 'https://w1.anime4up.rest/Anime4up-S1/mal/1/9/sub/' };
+    const witServer = { name: 'mp4upload HD', provider: 'mp4upload', iframeUrl: 'https://www.mp4upload.com/embed-x.html' };
+    const labeling = vm.createContext({
+      exports: {}, URL, ...sourceIdentity, isProviderSupported: () => true,
+      mergeVideoServers: (groups) => groups.flat(),
+      scrapeUp4ServersFast: async (url) => { scraped.push('anime4up:' + url); return { source: 'anime4up', servers: [up4Server], episodeTitle: '', animeTitle: '' }; },
+      scrapeWitServersFast: async (url) => { scraped.push('witanime:' + url); return { source: 'witanime', servers: [witServer], episodeTitle: '', animeTitle: '', up4EpisodeUrl: 'https://4o.nt2ja8i.shop/episode/x-9/' }; },
+    });
+    vm.runInContext(ts.transpileModule(fresh + ';globalThis.fresh = fetchVideoServersFresh;', { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, labeling);
+    const mirror = await labeling.fresh(sourceIdentity.canonicalSourceUrl('https://4o.nt2ja8i.shop/episode/x-9/'));
+    assert.deepEqual(scraped, ['anime4up:https://w1.anime4up.rest/episode/x-9/'], 'mirror episode must use the anime4up scraper only');
+    assert.deepEqual(JSON.parse(JSON.stringify(mirror.data.servers.map(s => s.source))), ['anime4up']);
+    scraped.length = 0;
+    const both = await labeling.fresh('https://witanime.site/watch/x/9', 'https://w1.anime4up.rest/episode/x-9/');
+    assert.deepEqual(JSON.parse(JSON.stringify(both.data.servers.map(s => s.source))), ['witanime', 'anime4up'], 'each server labeled by the site it came from');
+    assert.equal(both.data.up4EpisodeUrl, 'https://w1.anime4up.rest/episode/x-9/', 'harvested mirror link canonicalized');
+    scraped.length = 0;
+    const unknown = await labeling.fresh('https://example.com/episode/x');
+    assert.equal(unknown.data.servers.length, 0); assert.equal(scraped.length, 0, 'unknown hosts are never scraped as witanime');
+    console.log('anime4up mirror episodes are scraped and labeled as anime4up');
+  }
   for (const primary of ['witanime', 'anime4up', 'anime3rb']) await check(root, false, primary);
   await check(root, false, 'anime4up', true);
   await check(root, false, 'witanime', false, new Map(), false, true);

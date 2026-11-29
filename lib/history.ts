@@ -3,6 +3,7 @@ import { supabase, isSupabaseConfigured, getSessionUser } from "./supabase";
 import { groupContinueWatching } from "./continueWatching";
 import { mergeHistory, staleAgainstRemote } from "./historyMerge";
 import { pruneCacheStorage } from "./storageMaintenance";
+import { canonicalSourceUrl } from "./scraper/up4Mirror";
 
 const KEY = "watch_history";
 const MAX_ITEMS = 200;
@@ -228,9 +229,16 @@ function scheduleCloudPush(entry: WatchEntry) {
   if (!cloudPushTimer) cloudPushTimer = setTimeout(flushCloudPushes, wait);
 }
 
-export async function saveProgress(entry: Omit<WatchEntry, "updatedAt">) {
+export async function saveProgress(rawEntry: Omit<WatchEntry, "updatedAt">) {
+  // anime4up *.shop mirror links are stored on the canonical host; a row saved
+  // under a mirror link before the fix is still found (and migrated) here.
+  const entry = {
+    ...rawEntry,
+    episodeHref: canonicalSourceUrl(rawEntry.episodeHref),
+    animeHref: canonicalSourceUrl(rawEntry.animeHref),
+  };
   const list = await getHistory();
-  const idx = list.findIndex((e) => e.episodeHref === entry.episodeHref);
+  const idx = list.findIndex((e) => canonicalSourceUrl(e.episodeHref) === entry.episodeHref);
   const merged: WatchEntry = {
     ...entry,
     updatedAt: Date.now(),
@@ -245,6 +253,7 @@ export async function saveProgress(entry: Omit<WatchEntry, "updatedAt">) {
   const prev = idx >= 0 ? list[idx] : null;
   if (
     prev &&
+    prev.episodeHref === merged.episodeHref &&
     prev.positionMs === merged.positionMs &&
     prev.durationMs === merged.durationMs &&
     prev.completed === merged.completed &&
@@ -281,7 +290,8 @@ export async function getContinueWatching(): Promise<WatchEntry[]> {
 
 export async function getProgress(episodeHref: string): Promise<WatchEntry | null> {
   const list = await getHistory();
-  return list.find((e) => e.episodeHref === episodeHref) ?? null;
+  const want = canonicalSourceUrl(episodeHref);
+  return list.find((e) => e.episodeHref === episodeHref || canonicalSourceUrl(e.episodeHref) === want) ?? null;
 }
 
 /** One card per anime for the watch-history screen and the profile section. */
@@ -449,8 +459,9 @@ export function isCompleted(entry: WatchEntry | null | undefined): boolean {
  *  between sources don't defeat equality checks. */
 export function normHref(u: string | null | undefined): string {
   if (!u) return "";
-  try { return decodeURIComponent(u).replace(/\/+$/, "").toLowerCase(); }
-  catch { return u.replace(/\/+$/, "").toLowerCase(); }
+  const c = canonicalSourceUrl(u);
+  try { return decodeURIComponent(c).replace(/\/+$/, "").toLowerCase(); }
+  catch { return c.replace(/\/+$/, "").toLowerCase(); }
 }
 
 // Stabilize a per-anime key across witanime's rotating TLD (.life/.you/...).
@@ -458,11 +469,14 @@ export function normHref(u: string | null | undefined): string {
 // SAME anime keyed while the app resolved a different TLD folds to one identity.
 // Used by notifications (dedup) AND completion badges (lookup) — a record stored
 // under witanime.life must still match a lookup resolved under witanime.you.
-// MUST stay byte-identical to normAnimeKey() in supabase/functions/episode-notifier.
+// MUST stay byte-identical to normAnimeKey() in supabase/functions/episode-notifier
+// for every key the server can produce. The one client-only addition: anime4up's
+// rotating *.shop mirror folds to "anime4up" (the server never scrapes anime4up
+// pages, so it never sees mirror hosts and the outputs still agree).
 export function normAnimeKey(k: string): string {
   if (!k) return "";
   try {
-    const u = new URL(k);
+    const u = new URL(canonicalSourceUrl(k));
     const host = u.hostname.replace(/^www\./, "");
     const labels = host.split(".");
     const sld = labels.length >= 2 ? labels[labels.length - 2] : host;

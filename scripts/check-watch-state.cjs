@@ -38,6 +38,7 @@ function load(file) {
     if (name === './requestCache') return load('lib/requestCache.ts');
     if (name === './airing') return { fetchSeriesFinished: (...args) => airingLookup(...args) };
     if (name === './storageMaintenance') return load('lib/storageMaintenance.ts');
+    if (name === './scraper/up4Mirror') return load('lib/scraper/up4Mirror.ts');
     if (name === './history') return load('lib/history.ts');
     throw Error(name);
   }, exports);

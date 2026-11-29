@@ -1059,6 +1059,37 @@ async function runClicks() {
     });
   } catch (e) {}
 
+  // anime4up (2026-11-29+): data-watch holds an opaque 64-hex id, not a URL.
+  // Resolve each id the way the page's own player does — a same-origin POST to
+  // <page>?a4sl_media=1 returning {play: embedUrl}. Running in the page, the
+  // WebView already sends the site's live Origin, which the endpoint requires.
+  try {
+    var epIdMatch = (document.documentElement.innerHTML.match(/\\bepisodeId\\s*=\\s*["']?(\\d+)/) || [])[1];
+    var hashed = [];
+    document.querySelectorAll('#episode-servers li[data-watch]').forEach(function (li) {
+      var tok = (li.getAttribute('data-watch') || '').trim();
+      if (!/^[a-f0-9]{64}$/.test(tok)) return;
+      var nameEl = li.querySelector('.watch-server-name') || li.querySelector('a');
+      hashed.push({ tok: tok, name: ((nameEl && nameEl.textContent) || '').replace(/\\s+/g, ' ').trim() });
+    });
+    if (epIdMatch && hashed.length) {
+      var endpoint = location.origin + location.pathname + '?a4sl_media=1';
+      var plays = await Promise.all(hashed.map(function (h) {
+        return fetch(endpoint, {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Accept': 'application/json' },
+          body: new URLSearchParams({ ep: String(epIdMatch), kind: 'watch', id: h.tok }),
+        }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+      }));
+      plays.forEach(function (p, i) {
+        var src = p && typeof p.play === 'string' ? p.play : '';
+        if (badIframe(src) || seen[src]) return;
+        seen[src] = true;
+        out.push({ id: String(out.length), name: hashed[i].name || ('Server ' + (out.length + 1)), iframeUrl: src, provider: provider(src) });
+      });
+    }
+  } catch (e) {}
+
   // 1st pass: harvest data-watch attributes + any iframes already rendered.
   // Both anime4up and witanime keep embed URLs in li[data-watch].
   collectIframes(seen, out);

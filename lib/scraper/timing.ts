@@ -12,7 +12,8 @@
 // Pure module: no react-native import, so node tests can load it.
 
 export type TimingKind = "direct" | "webview" | "resolve" | "cf-warm";
-export type TimingOutcome = "ok" | "cf" | "timeout" | "http" | "error" | "empty" | "cancelled" | "skipped";
+// "notfound" = 404/410: a normal answer for slug probes, not a source failure.
+export type TimingOutcome = "ok" | "cf" | "timeout" | "http" | "notfound" | "error" | "empty" | "cancelled" | "skipped";
 
 export type TimingSample = {
   kind: TimingKind;
@@ -41,9 +42,23 @@ export function hostLabel(url: string): string {
   }
 }
 
+type TimingListener = (sample: TimingSample) => void;
+const listeners = new Set<TimingListener>();
+
+/** Observe every recorded sample (used by lib/healthTelemetry to count
+ * source outcomes for the admin all-users view). Returns an unsubscribe. */
+export function addTimingListener(listener: TimingListener): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function recordTiming(sample: Omit<TimingSample, "at">): void {
-  samples.push({ ...sample, ms: Math.max(0, Math.round(sample.ms)), at: Date.now() });
+  const full: TimingSample = { ...sample, ms: Math.max(0, Math.round(sample.ms)), at: Date.now() };
+  samples.push(full);
   if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES);
+  for (const listener of listeners) {
+    try { listener(full); } catch {} // a listener can never break a scrape
+  }
   if (typeof __DEV__ !== "undefined" && __DEV__) {
     // eslint-disable-next-line no-console
     console.log(`[timing] ${sample.kind} ${sample.host} ${sample.outcome} ${Math.round(sample.ms)}ms${sample.waitMs ? ` (queued ${sample.waitMs}ms)` : ""}`);

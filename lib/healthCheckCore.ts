@@ -125,3 +125,118 @@ export function formatMs(ms: number | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return "";
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
 }
+
+/* ── all-users (live) view ──────────────────────────────────────────────
+ * Built from counters every user's phone sends about work it was already
+ * doing (lib/healthTelemetry.ts → admin_app_health) plus crowd playback
+ * outcomes (get_server_health). Same HealthResult shape as a device scan so
+ * the panel renders both the same way. */
+
+export interface LiveCounter { ok: number; fail: number; avgMs: number | null }
+const EMPTY: LiveCounter = { ok: 0, fail: 0, avgMs: null };
+
+/** Fewer attempts than this → "not enough data" (unscored), never a verdict. */
+export const LIVE_MIN_SAMPLES = 3;
+
+function rate(c: LiveCounter): number | null {
+  const n = c.ok + c.fail;
+  return n ? c.ok / n : null;
+}
+
+function pct(r: number): string {
+  return `${Math.round(r * 100)}%`;
+}
+
+function counterStep(label: string, c: LiveCounter): HealthStep {
+  const n = c.ok + c.fail;
+  if (!n) return { label, status: "skipped", detail: "لم يُستخدم" };
+  const r = c.ok / n;
+  const avg = c.avgMs != null ? ` · متوسط ${formatMs(c.avgMs)}` : "";
+  return {
+    label,
+    status: r >= 0.85 ? "ok" : r >= 0.5 ? "slow" : "fail",
+    detail: `${pct(r)} نجاح · ${c.ok} نجح · ${c.fail} فشل${avg}`,
+  };
+}
+
+/**
+ * One source from users' counters. Users get the page if the fast direct
+ * fetch works OR the hidden-WebView fallback rescues it:
+ *   direct ≥ 85%                        → healthy
+ *   direct weak, fallback ≥ 70%         → slow (works, but via the fallback)
+ *   direct 50–85% (no good fallback)    → slow
+ *   otherwise                           → broken
+ */
+export function liveSourceStatus(direct: LiveCounter, fallback: LiveCounter): { status: HealthStatus; summary: string } {
+  const n = direct.ok + direct.fail;
+  const w = fallback.ok + fallback.fail;
+  if (n + w < LIVE_MIN_SAMPLES) return { status: "skipped", summary: `بيانات قليلة (${n + w} محاولة) — غير محسوب` };
+  const dr = rate(direct);
+  const wr = rate(fallback);
+  if (dr != null && dr >= 0.85) return { status: "ok", summary: `${pct(dr)} نجاح مباشر · ${n} محاولة` };
+  if (wr != null && wr >= 0.7 && w >= 2) {
+    return { status: "degraded", summary: `يعمل عبر المتصفح الاحتياطي (${pct(wr)})${dr != null ? ` · المباشر ${pct(dr)}` : ""}` };
+  }
+  if (dr != null && dr >= 0.5) return { status: "degraded", summary: `${pct(dr)} نجاح مباشر · ${n} محاولة` };
+  return { status: "down", summary: `يفشل لدى المستخدمين${dr != null ? ` · المباشر ${pct(dr)}` : ""}${wr != null ? ` · الاحتياطي ${pct(wr)}` : ""}` };
+}
+
+export interface LiveSourceDef { id: string; group: HealthGroupId; title: string; icon: string }
+
+export const LIVE_SOURCES: readonly LiveSourceDef[] = [
+  { id: "witanime", group: "anime", title: "WitAnime", icon: "tv-outline" },
+  { id: "anime4up", group: "anime", title: "Anime4up", icon: "film-outline" },
+  { id: "anime3rb", group: "anime", title: "Anime3rb", icon: "play-circle-outline" },
+  { id: "asq", group: "manga", title: "مانجا العاشق (3asq)", icon: "book-outline" },
+  { id: "hijala", group: "manga", title: "حجالة", icon: "book-outline" },
+  { id: "mangalik", group: "manga", title: "مانجا ليك", icon: "book-outline" },
+  { id: "mangawy", group: "manga", title: "مانجاوي", icon: "book-outline" },
+];
+
+/** Live source cards from admin_app_health rows ("src:<id>" / "wv:<id>"). */
+export function liveSourceResults(counters: ReadonlyMap<string, LiveCounter>, now = Date.now()): HealthResult[] {
+  return LIVE_SOURCES.map((def) => {
+    const direct = counters.get(`src:${def.id}`) ?? EMPTY;
+    const fallback = counters.get(`wv:${def.id}`) ?? EMPTY;
+    const { status, summary } = liveSourceStatus(direct, fallback);
+    return {
+      id: `live:${def.id}`, group: def.group, title: def.title, icon: def.icon,
+      status, summary, ms: direct.avgMs ?? 0, checkedAt: now,
+      steps: [counterStep("المسار المباشر (سريع)", direct), counterStep("المتصفح الاحتياطي", fallback)],
+    };
+  });
+}
+
+/** Live video-host cards from crowd playback rows, merged across sources. */
+export function liveVideoResults(
+  rows: readonly { provider: string; ok: number; fail: number; avgMs: number | null }[],
+  labels: Readonly<Record<string, string>>,
+  now = Date.now(),
+): HealthResult[] {
+  const byProvider = new Map<string, { ok: number; fail: number; msSum: number; msN: number }>();
+  for (const r of rows) {
+    const p = (r.provider || "generic").toLowerCase();
+    if (p === "generic") continue;
+    const acc = byProvider.get(p) ?? { ok: 0, fail: 0, msSum: 0, msN: 0 };
+    acc.ok += r.ok; acc.fail += r.fail;
+    if (r.avgMs != null && r.ok > 0) { acc.msSum += r.avgMs * r.ok; acc.msN += r.ok; }
+    byProvider.set(p, acc);
+  }
+  return [...byProvider].map(([provider, a]) => {
+    const n = a.ok + a.fail;
+    const status = crowdStatus(a.ok, a.fail);
+    const avgMs = a.msN ? Math.round(a.msSum / a.msN) : null;
+    const r = n ? a.ok / n : 0;
+    return {
+      id: `live:video:${provider}`, group: "video" as HealthGroupId, title: labels[provider] ?? provider, icon: "videocam-outline",
+      status,
+      summary: status === "skipped" ? `بيانات قليلة (${n} تشغيل) — غير محسوب` : `${pct(r)} من ${n} تشغيل نجح عند المستخدمين`,
+      ms: avgMs ?? 0, checkedAt: now,
+      steps: [{
+        label: "التشغيل عند المستخدمين",
+        status: status === "skipped" ? "skipped" : status === "ok" ? "ok" : status === "degraded" ? "slow" : "fail",
+        detail: `${a.ok} نجح · ${a.fail} فشل${avgMs != null ? ` · بدء التشغيل ${formatMs(avgMs)}` : ""}`,
+      }],
+    } satisfies HealthResult;
+  });
+}

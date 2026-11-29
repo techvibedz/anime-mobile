@@ -1,7 +1,7 @@
 // Run: npx tsx lib/healthCheckCore.test.ts
 import assert from "node:assert";
 import {
-  agoLabel, crowdStatus, formatMs, healthTotals, logStatus, rollUpStatus, sortResults, stepStatusFor, summarizeSteps,
+  agoLabel, crowdStatus, formatMs, healthTotals, liveSourceResults, liveSourceStatus, liveVideoResults, logStatus, rollUpStatus, sortResults, stepStatusFor, summarizeSteps,
   type HealthResult, type HealthStep,
 } from "./healthCheckCore";
 
@@ -77,6 +77,32 @@ test("labels", () => {
   assert.equal(formatMs(2340), "2.3s");
   assert.equal(formatMs(12_400), "12s");
   assert.equal(formatMs(undefined), "");
+});
+
+test("live source status from users' counters", () => {
+  const c = (ok: number, fail: number) => ({ ok, fail, avgMs: null });
+  assert.equal(liveSourceStatus(c(1, 0), c(0, 0)).status, "skipped");        // too little data
+  assert.equal(liveSourceStatus(c(19, 1), c(0, 0)).status, "ok");            // 95% direct
+  assert.equal(liveSourceStatus(c(2, 8), c(7, 1)).status, "degraded");       // direct fails, fallback rescues
+  assert.equal(liveSourceStatus(c(6, 4), c(0, 0)).status, "degraded");       // 60% direct
+  assert.equal(liveSourceStatus(c(1, 9), c(1, 4)).status, "down");           // both fail
+  assert.equal(liveSourceStatus(c(0, 0), c(5, 0)).status, "degraded");       // only the fallback path used
+});
+
+test("live cards: sources always present, video merged across sources", () => {
+  const counters = new Map([["src:witanime", { ok: 10, fail: 0, avgMs: 800 }]]);
+  const src = liveSourceResults(counters, 1);
+  assert.equal(src.length, 7);
+  assert.equal(src.find((r) => r.id === "live:witanime")?.status, "ok");
+  assert.equal(src.find((r) => r.id === "live:mangawy")?.status, "skipped");
+  const video = liveVideoResults([
+    { provider: "mp4upload", ok: 6, fail: 0, avgMs: 1000 },
+    { provider: "mp4upload", ok: 3, fail: 1, avgMs: 2000 },
+    { provider: "vk", ok: 0, fail: 6, avgMs: null },
+    { provider: "generic", ok: 9, fail: 0, avgMs: null },
+  ], { mp4upload: "Mp4upload" }, 1);
+  assert.deepEqual(video.map((v) => [v.title, v.status]), [["Mp4upload", "ok"], ["vk", "down"]]);
+  assert.equal(video[0].ms, 1333); // ok-weighted average start time
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

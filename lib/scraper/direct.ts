@@ -222,8 +222,8 @@ async function fetchHtmlAttempts(
         if (attempt === ATTEMPTS || (looksLikeCfChallenge(html) && candidates.length === 1)) return null;
         throw new Error("unexpected source content");
       }
+      if (res.status === 404 || res.status === 410) { setOutcome("notfound"); return null; }
       setOutcome("http");
-      if (res.status === 404 || res.status === 410) return null;
       // Cloudflare's managed challenge answers 403/503 with the challenge page.
       if (res.status === 403 || res.status === 503) {
         const body = await res.text().catch(() => "");
@@ -299,7 +299,7 @@ async function rawGetA3rb(url: string, background = false): Promise<{ html: stri
     kind: "direct",
     host: hostLabel(url),
     ms: Date.now() - started,
-    outcome: r.html ? "ok" : r.status === CF_SKIPPED_STATUS ? "skipped" : r.status === 403 || r.status === 503 ? "cf" : r.status === 0 ? "timeout" : "http",
+    outcome: r.html ? "ok" : r.status === 404 || r.status === 410 ? "notfound" : r.status === CF_SKIPPED_STATUS ? "skipped" : r.status === 403 || r.status === 503 ? "cf" : r.status === 0 ? "timeout" : "http",
   });
   return r;
 }

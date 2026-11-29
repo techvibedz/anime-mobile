@@ -125,6 +125,7 @@ const LISTING_CACHE_TTL = 30 * 60 * 1000; // 30 min
 // v10: recent pages come from witanime's contiguous /new-episodes pager, so
 // pre-v10 per-page caches (anime4up archive order) are discarded.
 const RECENT_CACHE_PREFIX = "@recent_v11:"; // v11: honor witanime hasOlder (drop archive-tail pages)
+const RECENT_ARCHIVE_CACHE_PREFIX = "@recent_archive_v1:";
 const RECENT_CACHE_TTL = 10 * 60 * 1000; // 10 min — new episodes land often
 // v9: lists built before the witanime handshake/gate fixes could carry a junk
 // "witanime.site/" target (a 404 gate parsed as a server) and miss mirrors.
@@ -1399,10 +1400,9 @@ export async function fetchRecent(page = 1, options: { forceRefresh?: boolean } 
       // unnecessary here — it guards anime4up's archive, not this feed.
       // The feed is short (~4 pages) and its `hasOlder` flag marks the end.
       // Past it the pager clamps (response `page` < requested): that is the
-      // END of the list, not a failure. Falling through to anime4up's archive
-      // there used to append slow, AniList-filtered backfill whose titles are
-      // spelled differently ("…3rd Season" vs "…3rd Season Cour 1"), which
-      // slipped past the dedupe as duplicate cards.
+      // end of THIS feed, not a failure. The see-all grid then continues with
+      // fetchRecentArchive from ITS page 1 (the old code mapped page 5 here to
+      // anime4up page 5, skipping archive pages 1-4).
       const wit = await fetchWitNewEpisodesDirect(page).catch(() => null);
       if (wit && wit.page > 0 && wit.page < page) {
         return { success: true, data: { page, episodes: [] as EpisodeItem[], hasNext: false } };
@@ -1446,6 +1446,48 @@ export async function fetchRecent(page = 1, options: { forceRefresh?: boolean } 
     },
     (d) => d.data.episodes.length > 0,
     options,
+  );
+}
+
+/**
+ * anime4up's recent-episodes archive, page by page, with its own numbering.
+ * The see-all "new episodes" grid continues with this once witanime's short
+ * feed ends. Archive pages are sparse (2-11 cards) and polluted by backfilled
+ * finished series, so each page is run through the finished-show filter
+ * (per-title cached). Overlap with witanime is removed by the caller's dedupe.
+ */
+export async function fetchRecentArchive(page = 1, opts: { directOnly?: boolean } = {}): Promise<{
+  success: boolean;
+  data: { page: number; episodes: EpisodeItem[]; hasNext: boolean };
+}> {
+  // `raw` = cards before the finished filter, so an all-filtered page still
+  // counts as a real (cacheable) page rather than a failed scrape.
+  type R = { success: boolean; data: { page: number; episodes: EpisodeItem[]; hasNext: boolean; raw?: number } };
+  return swr<R>(
+    RECENT_ARCHIVE_CACHE_PREFIX + page,
+    RECENT_CACHE_TTL,
+    async () => {
+      // Background prefetch stays on the plain GET: the WebView fallback runs
+      // on the serial scraper bus and would queue ahead of user-facing scrapes.
+      const r = opts.directOnly
+        ? await fetchAnime4upRecentPageDirect(page).then((x) => { if (!x) throw new Error("archive direct miss"); return x; })
+        : await scrapeRecent(page);
+      const fresh = await filterFinishedEpisodes(r.episodes);
+      const episodes: EpisodeItem[] = fresh.map((e) => ({
+        title: e.title,
+        href: e.href,
+        image: imgOrEmpty(e.image),
+        animeTitle: e.animeTitle,
+        animeHref: e.animeHref,
+        isNew: e.isNew,
+      }));
+      // A page whose cards were ALL filtered is still a real page: keep going.
+      return { success: true, data: { page, episodes, hasNext: r.hasNext ?? r.episodes.length > 0, raw: r.episodes.length } };
+    },
+    (d) => d.data.episodes.length > 0 || (d.data.raw ?? 0) > 0,
+    // A page the grid just prefetched must not trigger a second network
+    // round-trip when it is consumed a few seconds later.
+    { revalidateAfterMs: 5 * 60_000 },
   );
 }
 

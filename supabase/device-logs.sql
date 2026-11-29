@@ -59,14 +59,28 @@ returns table (
   os_version  text,
   created_at  timestamptz
 )
-language sql security definer set search_path = public as $$
-  select * from public.device_logs
-  where (p_level is null or level = p_level)
-  order by created_at desc
-  limit p_limit offset p_offset;
+-- plpgsql (was plain sql) so non-admins get an explicit error. Until
+-- 2026-11-29 this body had NO admin check: SECURITY DEFINER + execute granted
+-- to `authenticated` let ANY signed-in user read every device log (emails,
+-- devices, messages). Same allowlist as every other admin_* RPC.
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.device_logs_is_admin() then
+    raise exception 'not admin' using errcode = '42501';
+  end if;
+  return query
+    select l.id, l.user_id, l.email, l.level, l.tag, l.message, l.context,
+           l.app_version, l.platform, l.device, l.os_version, l.created_at
+    from public.device_logs l
+    where (p_level is null or l.level = p_level)
+    order by l.created_at desc
+    limit least(greatest(coalesce(p_limit, 200), 1), 1000)
+    offset greatest(coalesce(p_offset, 0), 0);
+end;
 $$;
 
 revoke execute on function public.admin_list_logs from public;
+revoke execute on function public.admin_list_logs from anon;  -- Supabase default privileges grant anon explicitly
 grant execute on function public.admin_list_logs to authenticated;
 
 -- Auto-cleanup: delete logs older than 30 days. Runs hourly if pg_cron is on.

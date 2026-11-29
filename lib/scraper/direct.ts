@@ -1580,14 +1580,33 @@ export async function fetchAnime4upRecentPageDirect(
 export async function fetchAnime4upSeasonListing(): Promise<
   { title: string; href: string; image: string | null; type: string | null }[] | null
 > {
-  const home = await fetchHtml(UP4_BASE + "/", UP4_BASE + "/");
-  if (!home) return null;
-  const m = home.match(/href=["'](https?:\/\/[^"']*\/anime-season\/[^"']+)["']/i);
-  if (!m) return null;
-  const html = await fetchHtml(m[1], UP4_BASE + "/");
-  if (!html) return null;
-  const cards = parseAnime4upCards(html);
-  return cards.length ? cards : null;
+  // The home page used to link the current season; since 2026-11 it no longer
+  // does, but /anime-season/<arabic-season>-<year>/ is still served. Try the
+  // home link first (keeps working if the site re-adds it or renames the
+  // slug), then the date-derived URLs: this season, then last season for the
+  // first weeks after a season flips while the new page is still sparse/404.
+  const home = await fetchHtml(UP4_BASE + "/", UP4_BASE + "/", [8000]);
+  const linked = home?.match(/href=["'](https?:\/\/[^"']*\/anime-season\/[^"']+)["']/i)?.[1];
+  const candidates = [...(linked ? [linked] : []), ...anime4upSeasonUrls(new Date())];
+  for (const url of candidates) {
+    const html = await fetchHtml(url, UP4_BASE + "/", [8000]);
+    const cards = html ? parseAnime4upCards(html) : [];
+    if (cards.length) return cards;
+  }
+  return null;
+}
+
+/** anime4up season-archive URLs for `now` and the season before it.
+ * Seasons follow the anime calendar: winter=Jan–Mar, spring=Apr–Jun,
+ * summer=Jul–Sep, fall=Oct–Dec; slugs are Arabic ("خريف-2026"). */
+export function anime4upSeasonUrls(now: Date): string[] {
+  const names = ["شتاء", "ربيع", "صيف", "خريف"];
+  const q = Math.floor(now.getMonth() / 3);
+  const year = now.getFullYear();
+  const prevQ = (q + 3) % 4;
+  const prevYear = q === 0 ? year - 1 : year;
+  return [[q, year], [prevQ, prevYear]].map(([s, y]) =>
+    `${UP4_BASE}/anime-season/${encodeURIComponent(`${names[s]}-${y}`)}/`);
 }
 
 /* ── anime3rb: direct static-HTML HOME (JSON-LD) ──
@@ -1857,6 +1876,112 @@ export function parseUp4Servers(html: string): RawServer[] {
   return out;
 }
 
+/* ── anime4up hashed servers (2026-11-29) ──
+ * anime4up stopped putting embed URLs in data-watch. Each <li> now carries an
+ * opaque 64-hex server id, and the page's own player resolves it with
+ *   POST <episode page>?a4sl_media=1   body: ep=<episodeId>&kind=watch&id=<hex>
+ * → {"play":"https://<embed>"}. The endpoint checks Origin against the site's
+ * CURRENT host (now a rotating *.shop domain that w1.anime4up.rest 307s to);
+ * the old host's origin gets {"message":"Origin not allowed"}. No cookies are
+ * needed, so it works from a plain fetch. */
+export type Up4HashedEntry = { token: string; name: string };
+
+/** Hashed `<li data-watch="<64 hex>">` entries with their display names. */
+export function parseUp4HashedEntries(html: string): Up4HashedEntry[] {
+  let scope = html;
+  const segStart = html.indexOf('id="episode-servers"');
+  if (segStart >= 0) {
+    const segEnd = html.indexOf("</ul>", segStart);
+    if (segEnd > segStart) scope = html.slice(segStart, segEnd);
+  }
+  const out: Up4HashedEntry[] = [];
+  const seen = new Set<string>();
+  const re = /<li[^>]*\sdata-watch=["']([a-f0-9]{64})["'][^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(scope))) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    // Prefer the dedicated name element; the <a> also holds a quality badge
+    // and a "featured" star label.
+    const named = m[2].match(/watch-server-name[^>]*>([^<]+)</i)?.[1];
+    const name = htmlDecode((named ?? m[2].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim()) || `Server ${out.length + 1}`;
+    out.push({ token: m[1], name });
+  }
+  return out;
+}
+
+/** The numeric episode id the player sends as `ep` (`const episodeId = 157259;`). */
+export function parseUp4EpisodeId(html: string): string | null {
+  return html.match(/\bepisodeId\s*=\s*["']?(\d+)/)?.[1] ?? null;
+}
+
+/** The site's live origin, read from its own theme/core asset URLs — the
+ * canonical link and server tabs still say w1.anime4up.rest, which the
+ * resolve endpoint rejects as an Origin. */
+export function parseUp4LiveOrigin(html: string, fallbackUrl: string): string {
+  const asset = html.match(/(https:\/\/[a-z0-9.-]+)\/wp-(?:includes|content\/themes)\//i)?.[1];
+  if (asset) return asset;
+  try { return new URL(fallbackUrl).origin; } catch { return UP4_BASE; }
+}
+
+async function resolveUp4HashedServers(html: string, episodeUrl: string): Promise<RawServer[]> {
+  const entries = parseUp4HashedEntries(html);
+  const epId = parseUp4EpisodeId(html);
+  if (!entries.length || !epId) return [];
+  const origin = parseUp4LiveOrigin(html, episodeUrl);
+  let pageUrl: string;
+  try {
+    const u = new URL(episodeUrl);
+    pageUrl = origin + u.pathname;
+  } catch { return []; }
+  const resolveOne = async (entry: Up4HashedEntry): Promise<string | null> => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(`${pageUrl}?a4sl_media=1`, {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "User-Agent": BROWSER_UA,
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
+          Origin: origin,
+          Referer: pageUrl,
+        },
+        body: `ep=${encodeURIComponent(epId)}&kind=watch&id=${entry.token}`,
+      });
+      if (!res.ok) return null;
+      const play = (JSON.parse(await res.text()) as { play?: unknown })?.play;
+      return typeof play === "string" && /^https?:\/\//i.test(play) ? play : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(t);
+    }
+  };
+  // Small worker pool: 16 servers in parallel bursts would invite a 429, one
+  // at a time adds seconds before the list shows.
+  const urls: (string | null)[] = new Array(entries.length).fill(null);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
+    while (next < entries.length) {
+      const i = next++;
+      urls[i] = await resolveOne(entries[i]);
+    }
+  }));
+  const out: RawServer[] = [];
+  const seen = new Set<string>();
+  entries.forEach((entry, i) => {
+    const raw = urls[i];
+    if (!raw) return;
+    const src = normalizeEmbedUrl(raw);
+    if (!src || seen.has(src)) return;
+    seen.add(src);
+    out.push({ id: String(out.length), name: entry.name, iframeUrl: src, provider: classifyProviderWithName(src, entry.name) });
+  });
+  return out;
+}
+
 // Full episode-page parse (servers + display titles) from a single static GET.
 // Used when the episode is an anime4up URL: the WebView render takes many
 // seconds and frequently trips anime4up's ad gates, while the static HTML
@@ -1868,7 +1993,9 @@ export async function scrapeAnime4upEpisodePageDirect(
 ): Promise<{ servers: RawServer[]; episodeTitle: string; animeTitle: string } | null> {
   const html = await fetchHtml(episodeUrl, UP4_BASE + "/", [8000]);
   if (!html) return null;
-  const servers = parseUp4Servers(html);
+  let servers = parseUp4Servers(html);
+  // Current anime4up layout: hashed ids resolved one POST each (see above).
+  if (servers.length === 0) servers = await resolveUp4HashedServers(html, episodeUrl);
   if (servers.length === 0) return null;
   const { episodeTitle, animeTitle } = parseAnime4upEpisodeTitles(html);
   return { servers, episodeTitle, animeTitle };

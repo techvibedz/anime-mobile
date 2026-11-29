@@ -8,7 +8,7 @@
 import assert from "node:assert";
 import { extractVkUrl, isDeadEmbedPage, decodeVoeBlob, anime4upMalPageMatches, tm_isMovie } from './direct';
 import { mergeVideoServers, episodeNumberFromUrl } from '../videoProviders';
-import { buildVideaXmlRequest, extractFromPacked, extractMp4uploadUrl, extractVideaXmlUrl, extractVideasUrl, isMp4uploadMediaUrl, looksLikeCfChallenge, parseA3rbGenres, parseA3rbSynopsis, parseAnime4upEpisodeTitles, parseAnime4upRecentHtml, parseAnime4upStreamUrl, parseAnime4upSubtitles, parseUp4Episodes, parseUp4Servers, parseWitAnimeSections, pickHighestHlsVariant, pickMediaUrl } from "./direct";
+import { buildVideaXmlRequest, extractFromPacked, extractMp4uploadUrl, extractVideaXmlUrl, extractVideasUrl, isMp4uploadMediaUrl, looksLikeCfChallenge, parseA3rbGenres, parseA3rbSynopsis, parseAnime4upEpisodeTitles, parseAnime4upRecentHtml, parseAnime4upStreamUrl, parseAnime4upSubtitles, parseUp4Episodes, parseUp4Servers, parseUp4HashedEntries, parseUp4EpisodeId, parseUp4LiveOrigin, anime4upSeasonUrls, parseWitAnimeSections, pickHighestHlsVariant, pickMediaUrl } from "./direct";
 
 let passed = 0, failed = 0;
 function test(name: string, fn: () => void) {
@@ -410,6 +410,29 @@ test("the same MAL player on anime4up's rotating hosts is one server", () => {
 test("anime4up server attributes are entity-decoded (vk multi-param embeds)", () => {
   const html = `<ul id="episode-servers"><li data-watch="https://vkvideo.ru/video_ext.php?oid=-1&amp;id=2&amp;hash=h"><a>vk</a></li></ul>`;
   assert.equal(parseUp4Servers(html)[0].iframeUrl, "https://vkvideo.ru/video_ext.php?oid=-1&id=2&hash=h");
+});
+
+test("anime4up hashed server ids parse with names, episode id and live origin", () => {
+  const tok = "d969878479a7a3a483213925f70dc267627f59f7afdfda4ea2c88176cd20e000";
+  const html = `<script src="https://4i.nku67qv.shop/wp-includes/js/jquery/jquery.min.js"></script>
+    <link rel="canonical" href="https://w1.anime4up.rest/episode/x/">
+    <ul id="episode-servers"><li data-watch="${tok}" class="ISActive active">
+      <a role="button"><span class="watch-server-label"><bdi class="watch-server-name">megamax</bdi></span>
+      <span class="quality">متعدد الجودات</span></a></li>
+    <li data-watch="${tok}"><a><bdi class="watch-server-name">dup</bdi></a></li></ul>
+    <script>const episodeId = 157259;</script>`;
+  assert.deepEqual(parseUp4HashedEntries(html), [{ token: tok, name: "megamax" }]);
+  assert.equal(parseUp4Servers(html).length, 0, "hex ids are not embed URLs");
+  assert.equal(parseUp4EpisodeId(html), "157259");
+  assert.equal(parseUp4LiveOrigin(html, "https://w1.anime4up.rest/episode/x/"), "https://4i.nku67qv.shop");
+  assert.equal(parseUp4LiveOrigin("<p>no assets</p>", "https://w1.anime4up.rest/episode/x/"), "https://w1.anime4up.rest");
+});
+
+test("anime4up season archive URLs follow the anime calendar", () => {
+  const dec = (d: Date) => anime4upSeasonUrls(d).map((u) => decodeURIComponent(u).replace(/^.*anime-season\//, ""));
+  assert.deepEqual(dec(new Date(2026, 10, 29)), ["خريف-2026/", "صيف-2026/"]);
+  assert.deepEqual(dec(new Date(2027, 0, 5)), ["شتاء-2027/", "خريف-2026/"]);
+  assert.deepEqual(dec(new Date(2026, 3, 1)), ["ربيع-2026/", "شتاء-2026/"]);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -123,7 +123,7 @@ const LISTING_CACHE_PREFIX = "@listing_v1:";
 const LISTING_CACHE_TTL = 30 * 60 * 1000; // 30 min
 // v10: recent pages come from witanime's contiguous /new-episodes pager, so
 // pre-v10 per-page caches (anime4up archive order) are discarded.
-const RECENT_CACHE_PREFIX = "@recent_v10:";
+const RECENT_CACHE_PREFIX = "@recent_v11:"; // v11: honor witanime hasOlder (drop archive-tail pages)
 const RECENT_CACHE_TTL = 10 * 60 * 1000; // 10 min — new episodes land often
 // v9: lists built before the witanime handshake/gate fixes could carry a junk
 // "witanime.site/" target (a 404 gate parsed as a server) and miss mirrors.
@@ -1374,10 +1374,16 @@ export async function fetchRecent(page = 1, options: { forceRefresh?: boolean } 
       // contiguous and strictly newest-first, so the see-all grid continues
       // the home rail's order page after page. The finished-show filter is
       // unnecessary here — it guards anime4up's archive, not this feed.
-      // The pager clamps requests past its end (response `page` < requested),
-      // which routes those pages to the archive fallback below instead of
-      // serving the last page again.
+      // The feed is short (~4 pages) and its `hasOlder` flag marks the end.
+      // Past it the pager clamps (response `page` < requested): that is the
+      // END of the list, not a failure. Falling through to anime4up's archive
+      // there used to append slow, AniList-filtered backfill whose titles are
+      // spelled differently ("…3rd Season" vs "…3rd Season Cour 1"), which
+      // slipped past the dedupe as duplicate cards.
       const wit = await fetchWitNewEpisodesDirect(page).catch(() => null);
+      if (wit && wit.page > 0 && wit.page < page) {
+        return { success: true, data: { page, episodes: [] as EpisodeItem[], hasNext: false } };
+      }
       if (wit?.page === page && wit.episodes.length) {
         const episodes: EpisodeItem[] = wit.episodes.map((e) => ({
           title: e.title,
@@ -1387,9 +1393,7 @@ export async function fetchRecent(page = 1, options: { forceRefresh?: boolean } 
           animeHref: e.animeHref,
           isNew: e.isNew,
         }));
-        // Always allow one more page: past the pager's end the next fetch
-        // falls back to the archive, whose own hasNext ends the list.
-        return { success: true, data: { page, episodes, hasNext: true } };
+        return { success: true, data: { page, episodes, hasNext: wit.hasNext } };
       }
       // Fallback when witanime is blocked: page 1 mirrors the home rail, later
       // pages scrape anime4up's archive.

@@ -140,10 +140,20 @@ export default function SeeAllScreen() {
   const isPaginated = sectionId === "recently_updated";
   const isEpisodeType = type === "episode";
 
+  // Bumped by every (re)load so a load-more still in flight from before a
+  // pull-to-refresh can't append its page against the reset dedupe set
+  // (that showed up as duplicate cards).
+  const genRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+
   const loadFirst = useCallback(async () => {
     if (isPaginated) {
+      const gen = ++genRef.current;
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
       const seen = new Set<string>();
       const { collected, nextPage, more } = await fillRecent(1, seen);
+      if (gen !== genRef.current) return;
       seenRef.current = seen;
       setItems(collected);
       setHasNext(more);
@@ -165,19 +175,28 @@ export default function SeeAllScreen() {
   }, [loadFirst]);
 
   const loadMore = useCallback(async () => {
-    if (!isPaginated || loadingMore || !hasNext) return;
+    // Ref guard: onEndReached can fire twice before the loadingMore state
+    // re-renders, which fetched (and raced) the same pages twice.
+    if (!isPaginated || loadingMoreRef.current || !hasNext) return;
+    loadingMoreRef.current = true;
+    const gen = genRef.current;
     setLoadingMore(true);
     try {
       // Over-fetch pages until we've gathered ~a screenful of fresh items, so a
       // single trigger fills the grid instead of trickling one row at a time
       // (and the sparse-page case — a whole page deduped away — is absorbed here).
       const { collected, nextPage, more } = await fillRecent(pageRef.current + 1, seenRef.current);
+      if (gen !== genRef.current) return;
       if (collected.length) setItems((prev) => [...prev, ...collected]);
       pageRef.current = nextPage - 1;
       setHasNext(more);
-    } catch {}
-    setLoadingMore(false);
-  }, [isPaginated, loadingMore, hasNext]);
+    } catch {} finally {
+      if (gen === genRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [isPaginated, hasNext]);
 
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>

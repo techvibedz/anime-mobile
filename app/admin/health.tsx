@@ -1,0 +1,534 @@
+// Admin-only App Health panel. Runs live checks from THIS phone through the
+// app's own code paths (lib/healthCheck.ts) and shows, per source / video
+// host / manga source / backend service, whether it works, is slow, or is
+// broken — plus what real users hit in the last 24h (crowd playback stats +
+// error logs from Supabase). Gated by isAdmin(); non-admins are bounced home.
+
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View, Text, StyleSheet, ScrollView, Pressable, RefreshControl, Animated, Easing, ActivityIndicator } from "react-native";
+import { router } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { LinearGradient } from "expo-linear-gradient";
+import { useAuth } from "../../lib/auth";
+import { isAdmin } from "../../lib/presence";
+import { C, R, S } from "../../lib/theme";
+import { ScreenHeader } from "../../components/ScreenChrome";
+import { useReducedMotion } from "../../lib/motion";
+import {
+  BASE_CHECK_COUNT, agoLabel, formatMs, healthTotals, readLastHealthRun, runHealthChecks, sortResults,
+  type HealthGroupId, type HealthResult, type HealthStatus, type HealthStep,
+} from "../../lib/healthCheck";
+
+/* ── visual language ───────────────────────────────────────────────────── */
+
+const AMBER = "#FBBF24";
+const TONE: Record<HealthStatus, { color: string; soft: string; label: string; icon: keyof typeof Ionicons.glyphMap }> = {
+  ok: { color: C.success, soft: C.successSoft, label: "سليم", icon: "checkmark-circle" },
+  degraded: { color: AMBER, soft: "rgba(251,191,36,0.15)", label: "بطيء", icon: "alert-circle" },
+  down: { color: C.error, soft: "rgba(255,107,107,0.15)", label: "معطّل", icon: "close-circle" },
+  skipped: { color: C.textMuted, soft: "rgba(255,255,255,0.06)", label: "لم يُفحص", icon: "remove-circle" },
+};
+const STEP_TONE: Record<HealthStep["status"], HealthStatus> = { ok: "ok", slow: "degraded", fail: "down", skipped: "skipped" };
+
+const GROUPS: { id: HealthGroupId; title: string; hint: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { id: "anime", title: "مصادر الأنمي", hint: "الرئيسية · البحث · سيرفرات الحلقات", icon: "tv-outline" },
+  { id: "video", title: "سيرفرات الفيديو", hint: "استخراج الرابط وتشغيل البث فعليًا", icon: "videocam-outline" },
+  { id: "manga", title: "مصادر المانجا", hint: "الرئيسية · البحث · الفصول · الصور", icon: "book-outline" },
+  { id: "services", title: "الخدمات", hint: "الحسابات · البيانات · التحديثات", icon: "server-outline" },
+  { id: "users", title: "تجربة المستخدمين", hint: "آخر 24 ساعة من أجهزة المستخدمين", icon: "people-outline" },
+];
+
+const HEADLINE: Record<HealthStatus, string> = {
+  ok: "كل الأنظمة تعمل",
+  degraded: "بعض الخدمات بطيئة",
+  down: "توجد أعطال",
+  skipped: "لم يتم الفحص بعد",
+};
+
+type Filter = "all" | "down" | "degraded" | "ok";
+const FILTERS: { key: Filter; label: string }[] = [
+  { key: "all", label: "الكل" },
+  { key: "down", label: "معطّل" },
+  { key: "degraded", label: "بطيء" },
+  { key: "ok", label: "سليم" },
+];
+
+/* ── screen ────────────────────────────────────────────────────────────── */
+
+export default function HealthScreen() {
+  const insets = useSafeAreaInsets();
+  const { user, ready } = useAuth();
+  const admin = isAdmin(user?.email);
+  const reduced = useReducedMotion();
+
+  const [results, setResults] = useState<HealthResult[]>([]);
+  const [lastRunAt, setLastRunAt] = useState<number | null>(null);
+  const [running, setRunning] = useState(false);
+  const [planned, setPlanned] = useState(BASE_CHECK_COUNT);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [open, setOpen] = useState<string | null>(null);
+  const [, setTick] = useState(0);
+  const runningRef = useRef(false);
+
+  useEffect(() => {
+    if (ready && !admin) router.replace("/(tabs)");
+  }, [ready, admin]);
+
+  const run = useCallback(async () => {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setRunning(true);
+    setResults([]);
+    setOpen(null);
+    setPlanned(BASE_CHECK_COUNT);
+    try {
+      const done = await runHealthChecks({
+        onResult: (r) => setResults((prev) => [...prev.filter((p) => p.id !== r.id), r]),
+        onPlan: (total) => setPlanned(total),
+      });
+      setLastRunAt(done.finishedAt);
+    } finally {
+      runningRef.current = false;
+      setRunning(false);
+    }
+  }, []);
+
+  // Paint the last run instantly; re-run automatically when it's stale.
+  useEffect(() => {
+    if (!admin) return;
+    let alive = true;
+    readLastHealthRun().then((last) => {
+      if (!alive) return;
+      if (last) { setResults(last.results); setLastRunAt(last.finishedAt); }
+      if (!last || Date.now() - last.finishedAt > 10 * 60_000) void run();
+    });
+    return () => { alive = false; };
+  }, [admin, run]);
+
+  // Keep "قبل N د" labels fresh.
+  useEffect(() => {
+    const iv = setInterval(() => setTick((n) => n + 1), 30_000);
+    return () => clearInterval(iv);
+  }, []);
+
+  const totals = useMemo(() => healthTotals(results), [results]);
+  const byGroup = useMemo(() => {
+    const m = new Map<HealthGroupId, HealthResult[]>();
+    for (const g of GROUPS) m.set(g.id, []);
+    for (const r of results) {
+      if (filter !== "all" && r.status !== filter) continue;
+      m.get(r.group)?.push(r);
+    }
+    for (const [k, v] of m) m.set(k, sortResults(v));
+    return m;
+  }, [results, filter]);
+  const toggle = useCallback((id: string) => setOpen((cur) => (cur === id ? null : id)), []);
+
+  if (!admin) return null;
+
+  const counted = results.filter((r) => r.group !== "users").length;
+  const progress = running ? Math.min(1, counted / Math.max(planned, 1)) : 1;
+  const anyVisible = [...byGroup.values()].some((v) => v.length);
+
+  return (
+    <View style={[st.root, { paddingTop: insets.top }]}>
+      <ScreenHeader title="صحة التطبيق" onBack={() => router.back()} />
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 48 }}
+        refreshControl={<RefreshControl refreshing={false} onRefresh={() => void run()} tintColor={C.accent} />}
+      >
+        <Hero
+          status={running && !results.length ? "skipped" : totals.overall}
+          score={totals.score}
+          totals={totals}
+          running={running}
+          progress={progress}
+          checked={counted}
+          planned={planned}
+          lastRunAt={lastRunAt}
+          reduced={reduced}
+          onRun={() => void run()}
+        />
+
+        <View style={st.chips}>
+          {/* Reversed so "الكل" sits on the reading (right) edge of the LTR row. */}
+          {[...FILTERS].reverse().map((f) => {
+            const active = filter === f.key;
+            const n = f.key === "all" ? totals.total : totals[f.key];
+            const tone = f.key === "all" ? null : TONE[f.key];
+            return (
+              <Pressable
+                key={f.key}
+                onPress={() => setFilter(f.key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={({ pressed }) => [st.chip, active && { backgroundColor: tone?.soft ?? C.accentSoft, borderColor: tone?.color ?? C.accent }, pressed && st.pressed]}
+              >
+                <Text style={[st.chipCount, active && { color: tone?.color ?? C.accent }]}>{n}</Text>
+                <Text style={[st.chipText, active && { color: C.text }]}>{f.label}</Text>
+                {tone ? <View style={[st.chipDot, { backgroundColor: tone.color }]} /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {GROUPS.map((g) => {
+          const rows = byGroup.get(g.id) ?? [];
+          const pending = running && !rows.length && filter === "all";
+          if (!rows.length && !pending) return null;
+          return (
+            <View key={g.id} style={st.group}>
+              <GroupHeader group={g} rows={rows} />
+              {rows.map((r) => <CheckCard key={r.id} result={r} open={open === r.id} onToggle={toggle} />)}
+              {pending ? <PendingCard label={g.id === "video" ? "ينتظر نتائج مصادر الأنمي…" : "جارٍ الفحص…"} /> : null}
+            </View>
+          );
+        })}
+
+        {!running && !anyVisible ? (
+          <View style={st.empty}>
+            <View style={st.emptyIcon}><Ionicons name={filter === "all" ? "pulse-outline" : "checkmark-done-outline"} size={34} color={C.mint} /></View>
+            <Text style={st.emptyTitle}>{filter === "all" ? "لا توجد نتائج بعد" : "لا شيء هنا"}</Text>
+            <Text style={st.emptySub}>{filter === "all" ? "اضغط «فحص الآن» لتشغيل كل الاختبارات." : "لا توجد فحوصات بهذه الحالة في آخر تشغيل."}</Text>
+          </View>
+        ) : null}
+
+        <View style={st.note}>
+          <Text style={st.noteText}>
+            تعمل الفحوصات من هذا الجهاز وعبر شبكته، بنفس مسارات التطبيق التي يستخدمها المستخدمون. «بطيء» يعني أنه يعمل لكن ببطء أو عبر المسار الاحتياطي.
+          </Text>
+          <Ionicons name="information-circle-outline" size={16} color={C.textMuted} />
+        </View>
+      </ScrollView>
+    </View>
+  );
+}
+
+/* ── hero ──────────────────────────────────────────────────────────────── */
+
+function Hero({ status, score, totals, running, progress, checked, planned, lastRunAt, reduced, onRun }: {
+  status: HealthStatus;
+  score: number;
+  totals: ReturnType<typeof healthTotals>;
+  running: boolean;
+  progress: number;
+  checked: number;
+  planned: number;
+  lastRunAt: number | null;
+  reduced: boolean;
+  onRun: () => void;
+}) {
+  const tone = running && status === "skipped" ? { ...TONE.skipped, color: C.accent, soft: C.accentSoft } : TONE[status];
+  const pulse = useRef(new Animated.Value(0)).current;
+  const bar = useRef(new Animated.Value(progress)).current;
+
+  useEffect(() => {
+    if (!running || reduced) { pulse.stopAnimation(); pulse.setValue(0); return; }
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, { toValue: 1, duration: 1100, easing: Easing.out(Easing.quad), useNativeDriver: true, isInteraction: false }),
+      Animated.timing(pulse, { toValue: 0, duration: 0, useNativeDriver: true, isInteraction: false }),
+    ]));
+    loop.start();
+    return () => loop.stop();
+  }, [running, reduced, pulse]);
+
+  useEffect(() => {
+    Animated.timing(bar, { toValue: progress, duration: reduced ? 0 : 400, easing: Easing.out(Easing.cubic), useNativeDriver: false, isInteraction: false }).start();
+  }, [progress, reduced, bar]);
+
+  const total = Math.max(totals.total, 1);
+  const headline = running ? (totals.total ? "جارٍ الفحص…" : "جارٍ تشغيل الفحوصات…") : HEADLINE[status];
+  const sub = running
+    ? `${checked} من ${planned} فحص`
+    : lastRunAt ? `آخر فحص ${agoLabel(lastRunAt)} · ${totals.total} فحص` : "لم يتم تشغيل أي فحص";
+
+  return (
+    <View style={[st.hero, { borderColor: tone.color + "55" }]}>
+      <LinearGradient colors={[tone.soft, "rgba(255,255,255,0)"]} start={{ x: 1, y: 0 }} end={{ x: 0, y: 1 }} style={StyleSheet.absoluteFill} pointerEvents="none" />
+
+      <View style={st.heroTop}>
+        <View style={st.heroText}>
+          <Text style={[st.heroEyebrow, { color: tone.color }]}>حالة التطبيق</Text>
+          <Text style={st.heroTitle}>{headline}</Text>
+          <Text style={st.heroSub}>{sub}</Text>
+        </View>
+        <View style={st.orbWrap}>
+          {running && !reduced ? (
+            <Animated.View pointerEvents="none" style={[st.orbPulse, {
+              borderColor: tone.color,
+              opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }),
+              transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.45] }) }],
+            }]} />
+          ) : null}
+          <View pointerEvents="none" style={[st.orbHalo, { borderColor: tone.color + "26" }]} />
+          <View style={[st.orb, { borderColor: tone.color, backgroundColor: tone.soft }]}>
+            {running && !totals.total ? (
+              <ActivityIndicator color={tone.color} />
+            ) : (
+              <>
+                <Text style={[st.orbScore, { color: tone.color }]}>{totals.total ? score : "—"}</Text>
+                <Text style={st.orbUnit}>{totals.total ? "٪ صحة" : ""}</Text>
+              </>
+            )}
+          </View>
+        </View>
+      </View>
+
+      {/* Segmented status bar: green / amber / red share of all checks. */}
+      <View style={st.segBar}>
+        {totals.total ? (
+          <>
+            {totals.down ? <View style={[st.seg, { flex: totals.down / total, backgroundColor: TONE.down.color }]} /> : null}
+            {totals.degraded ? <View style={[st.seg, { flex: totals.degraded / total, backgroundColor: TONE.degraded.color }]} /> : null}
+            {totals.ok ? <View style={[st.seg, { flex: totals.ok / total, backgroundColor: TONE.ok.color }]} /> : null}
+          </>
+        ) : <View style={[st.seg, { flex: 1, backgroundColor: C.borderSoft }]} />}
+      </View>
+
+      <View style={st.legend}>
+        <Legend status="down" n={totals.down} />
+        <Legend status="degraded" n={totals.degraded} />
+        <Legend status="ok" n={totals.ok} />
+      </View>
+
+      <Pressable
+        onPress={onRun}
+        disabled={running}
+        accessibilityRole="button"
+        accessibilityLabel={running ? "جارٍ الفحص" : "فحص الآن"}
+        style={({ pressed }) => [st.runBtn, running && st.runBtnBusy, pressed && st.pressed]}
+      >
+        {running ? (
+          <>
+            <Animated.View style={[st.runFill, { width: bar.interpolate({ inputRange: [0, 1], outputRange: ["0%", "100%"] }) }]} />
+            <Text style={st.runTextBusy}>جارٍ الفحص · {Math.round(progress * 100)}٪</Text>
+          </>
+        ) : (
+          <>
+            <Text style={st.runText}>فحص الآن</Text>
+            <Ionicons name="refresh" size={18} color={C.textOnAccent} />
+          </>
+        )}
+      </Pressable>
+    </View>
+  );
+}
+
+function Legend({ status, n }: { status: HealthStatus; n: number }) {
+  const tone = TONE[status];
+  return (
+    <View style={st.legendItem}>
+      <Text style={st.legendLabel}>{tone.label}</Text>
+      <Text style={[st.legendNum, { color: tone.color }]}>{n}</Text>
+      <View style={[st.legendDot, { backgroundColor: tone.color }]} />
+    </View>
+  );
+}
+
+/* ── groups + cards ────────────────────────────────────────────────────── */
+
+function GroupHeader({ group, rows }: { group: (typeof GROUPS)[number]; rows: HealthResult[] }) {
+  const bad = rows.filter((r) => r.status === "down").length;
+  const slow = rows.filter((r) => r.status === "degraded").length;
+  const worst: HealthStatus = bad ? "down" : slow ? "degraded" : rows.length ? "ok" : "skipped";
+  return (
+    <View style={st.groupHead}>
+      <View style={st.groupCounts}>
+        {bad ? <MiniCount status="down" n={bad} /> : null}
+        {slow ? <MiniCount status="degraded" n={slow} /> : null}
+        {!bad && !slow && rows.length ? <MiniCount status="ok" n={rows.length} /> : null}
+      </View>
+      <View style={st.groupText}>
+        <Text style={st.groupTitle}>{group.title}</Text>
+        <Text style={st.groupHint} numberOfLines={1}>{group.hint}</Text>
+      </View>
+      <View style={[st.groupIcon, { backgroundColor: TONE[worst].soft }]}>
+        <Ionicons name={group.icon} size={18} color={worst === "skipped" ? C.accent : TONE[worst].color} />
+      </View>
+    </View>
+  );
+}
+
+function MiniCount({ status, n }: { status: HealthStatus; n: number }) {
+  return (
+    <View style={[st.mini, { backgroundColor: TONE[status].soft }]}>
+      <Text style={[st.miniText, { color: TONE[status].color }]}>{n}</Text>
+      <Ionicons name={TONE[status].icon} size={12} color={TONE[status].color} />
+    </View>
+  );
+}
+
+const CheckCard = memo(function CheckCard({ result, open, onToggle }: {
+  result: HealthResult;
+  open: boolean;
+  onToggle: (id: string) => void;
+}) {
+  const tone = TONE[result.status];
+  return (
+    <Pressable
+      onPress={() => onToggle(result.id)}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: open }}
+      accessibilityLabel={`${result.title}: ${tone.label}`}
+      style={({ pressed }) => [st.card, open && { borderColor: tone.color + "66" }, pressed && st.pressed]}
+    >
+      <View style={[st.cardEdge, { backgroundColor: tone.color }]} />
+      <View style={st.cardRow}>
+        <View style={st.cardSide}>
+          <View style={[st.pill, { backgroundColor: tone.soft }]}>
+            <Text style={[st.pillText, { color: tone.color }]}>{tone.label}</Text>
+            <View style={[st.pillDot, { backgroundColor: tone.color }]} />
+          </View>
+          {result.ms ? <Text style={st.cardMs}>{formatMs(result.ms)}</Text> : null}
+        </View>
+        <View style={st.cardText}>
+          <Text style={st.cardTitle} numberOfLines={1}>{result.title}</Text>
+          <Text style={[st.cardSummary, result.status === "down" && { color: TONE.down.color }]} numberOfLines={open ? 3 : 1}>{result.summary}</Text>
+        </View>
+        <View style={[st.cardIcon, { backgroundColor: tone.soft }]}>
+          <Ionicons name={result.icon as keyof typeof Ionicons.glyphMap} size={19} color={tone.color} />
+        </View>
+      </View>
+
+      {open ? (
+        <View style={st.steps}>
+          {result.steps.map((s, i) => {
+            const stTone = TONE[STEP_TONE[s.status]];
+            const last = i === result.steps.length - 1;
+            return (
+              <View key={`${s.label}-${i}`} style={st.stepRow}>
+                <Text style={st.stepMs}>{formatMs(s.ms)}</Text>
+                <View style={st.stepText}>
+                  <Text style={st.stepLabel}>{s.label}</Text>
+                  {s.detail ? <Text style={[st.stepDetail, s.status === "fail" && { color: stTone.color }]} numberOfLines={3}>{s.detail}</Text> : null}
+                </View>
+                <View style={st.stepRail}>
+                  <Ionicons name={stTone.icon} size={16} color={stTone.color} />
+                  {!last ? <View style={st.stepLine} /> : null}
+                </View>
+              </View>
+            );
+          })}
+          <Text style={st.checkedAt}>فُحص {agoLabel(result.checkedAt)}</Text>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+});
+
+function PendingCard({ label }: { label: string }) {
+  return (
+    <View style={[st.card, st.pendingCard]}>
+      <View style={st.cardRow}>
+        <ActivityIndicator size="small" color={C.accent} />
+        <Text style={st.pendingText}>{label}</Text>
+      </View>
+    </View>
+  );
+}
+
+/* ── styles ────────────────────────────────────────────────────────────── */
+
+// Rows are laid out explicitly LTR (icon on the right edge, text right-aligned):
+// an Arabic-locale device would otherwise flip row → row-reverse and scramble them.
+const ROW = { flexDirection: "row" as const, alignItems: "center" as const, direction: "ltr" as const };
+
+const st = StyleSheet.create({
+  root: { flex: 1, backgroundColor: C.bg },
+  pressed: { opacity: 0.75 },
+
+  hero: {
+    borderRadius: R.xl, borderWidth: 1, padding: 18, marginBottom: 16, overflow: "hidden",
+    backgroundColor: C.surfaceCard,
+  },
+  heroTop: { ...ROW, gap: 16 },
+  heroText: { flex: 1, minWidth: 0, alignItems: "flex-end" },
+  heroEyebrow: { fontFamily: "Cairo_700Bold", fontSize: 12, lineHeight: 20 },
+  heroTitle: { color: C.text, fontFamily: "Cairo_700Bold", fontSize: 22, lineHeight: 36, textAlign: "right" },
+  heroSub: { color: C.textSecondary, fontFamily: "Cairo_500Medium", fontSize: 12, lineHeight: 20, textAlign: "right" },
+  orbWrap: { width: 92, height: 92, alignItems: "center", justifyContent: "center" },
+  orbPulse: { position: "absolute", width: 80, height: 80, borderRadius: 40, borderWidth: 2 },
+  orb: {
+    width: 80, height: 80, borderRadius: 40, borderWidth: 2, alignItems: "center", justifyContent: "center",
+  },
+  // Soft halo ring instead of an Android elevation shadow (which draws a hard
+  // polygon through the translucent fill).
+  orbHalo: { position: "absolute", width: 92, height: 92, borderRadius: 46, borderWidth: 4 },
+  orbScore: { fontFamily: "Outfit_800ExtraBold", fontSize: 30, lineHeight: 34 },
+  orbUnit: { color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 10, lineHeight: 16 },
+
+  segBar: { ...ROW, height: 8, marginTop: 18, gap: 3 },
+  seg: { height: 8, borderRadius: 4 },
+  legend: { ...ROW, justifyContent: "flex-end", gap: 16, marginTop: 10 },
+  legendItem: { ...ROW, gap: 6 },
+  legendDot: { width: 8, height: 8, borderRadius: 4 },
+  legendNum: { fontFamily: "Outfit_700Bold", fontSize: 14, lineHeight: 18 },
+  legendLabel: { color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 12, lineHeight: 20 },
+
+  runBtn: {
+    ...ROW, justifyContent: "center", gap: 8, marginTop: 16, minHeight: 50, borderRadius: R.lg,
+    backgroundColor: C.accent,
+  },
+  runBtnBusy: { backgroundColor: C.accentSoft, borderWidth: 1, borderColor: C.borderAccent },
+  runFill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: R.lg, backgroundColor: "rgba(139,147,255,0.28)" },
+  runText: { color: C.textOnAccent, fontFamily: "Cairo_700Bold", fontSize: 15, lineHeight: 24 },
+  runTextBusy: { color: C.text, fontFamily: "Cairo_700Bold", fontSize: 14, lineHeight: 24 },
+
+  chips: { ...ROW, justifyContent: "flex-end", flexWrap: "wrap", gap: 8, marginBottom: 20 },
+  chip: {
+    ...ROW, gap: 6, minHeight: 40, paddingHorizontal: 12, borderRadius: R.pill,
+    backgroundColor: C.surfaceCard, borderWidth: 1, borderColor: C.border,
+  },
+  chipDot: { width: 7, height: 7, borderRadius: 4 },
+  chipText: { color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 13, lineHeight: 22 },
+  chipCount: { color: C.textMuted, fontFamily: "Outfit_700Bold", fontSize: 12, lineHeight: 16 },
+
+  group: { marginBottom: 22 },
+  groupHead: { ...ROW, gap: 10, marginBottom: 10 },
+  groupIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  groupText: { flex: 1, minWidth: 0, alignItems: "flex-end" },
+  groupTitle: { color: C.text, fontFamily: "Cairo_700Bold", fontSize: 16, lineHeight: 26 },
+  groupHint: { color: C.textMuted, fontFamily: "Cairo_500Medium", fontSize: 11, lineHeight: 18 },
+  groupCounts: { ...ROW, gap: 6 },
+  mini: { ...ROW, gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: R.pill },
+  miniText: { fontFamily: "Outfit_700Bold", fontSize: 12, lineHeight: 16 },
+
+  card: {
+    backgroundColor: C.surfaceContainer, borderRadius: R.lg, borderWidth: 1, borderColor: C.borderSoft,
+    paddingVertical: 14, paddingLeft: 14, paddingRight: 18, marginBottom: 8, overflow: "hidden",
+  },
+  cardEdge: { position: "absolute", right: 0, top: 12, bottom: 12, width: 3, borderTopLeftRadius: 3, borderBottomLeftRadius: 3 },
+  cardRow: { ...ROW, gap: 12 },
+  cardIcon: { width: 40, height: 40, borderRadius: 13, alignItems: "center", justifyContent: "center" },
+  cardText: { flex: 1, minWidth: 0, alignItems: "flex-end" },
+  cardTitle: { color: C.text, fontFamily: "Cairo_700Bold", fontSize: 14, lineHeight: 23, textAlign: "right" },
+  cardSummary: { color: C.textSecondary, fontFamily: "Cairo_500Medium", fontSize: 12, lineHeight: 20, textAlign: "right" },
+  cardSide: { alignItems: "flex-start", gap: 4 },
+  pill: { ...ROW, gap: 5, paddingHorizontal: 9, paddingVertical: 3, borderRadius: R.pill },
+  pillDot: { width: 6, height: 6, borderRadius: 3 },
+  pillText: { fontFamily: "Cairo_700Bold", fontSize: 11, lineHeight: 18 },
+  cardMs: { color: C.textMuted, fontFamily: "Outfit_500Medium", fontSize: 11, lineHeight: 14, paddingLeft: 4 },
+
+  steps: { marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: C.borderSoft },
+  stepRow: { flexDirection: "row", alignItems: "flex-start", direction: "ltr", gap: 10 },
+  stepRail: { width: 18, alignItems: "center", alignSelf: "stretch" },
+  stepLine: { flex: 1, width: 2, minHeight: 10, backgroundColor: C.borderSoft, marginVertical: 3, borderRadius: 1 },
+  stepText: { flex: 1, minWidth: 0, alignItems: "flex-end", paddingBottom: 10 },
+  stepLabel: { color: C.textSoft, fontFamily: "Cairo_600SemiBold", fontSize: 13, lineHeight: 20, textAlign: "right" },
+  stepDetail: { color: C.textMuted, fontFamily: "Cairo_500Medium", fontSize: 11, lineHeight: 18, textAlign: "right" },
+  stepMs: { color: C.textMuted, fontFamily: "Outfit_500Medium", fontSize: 11, lineHeight: 20, minWidth: 44 },
+  checkedAt: { color: C.textMuted, fontFamily: "Cairo_500Medium", fontSize: 10, lineHeight: 16, textAlign: "left" },
+
+  pendingCard: { borderStyle: "dashed" },
+  pendingText: { flex: 1, color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 13, lineHeight: 22, textAlign: "right" },
+
+  empty: { alignItems: "center", paddingVertical: 40 },
+  emptyIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: C.mintSoft, alignItems: "center", justifyContent: "center", marginBottom: 12 },
+  emptyTitle: { color: C.text, fontFamily: "Cairo_700Bold", fontSize: 16, lineHeight: 26 },
+  emptySub: { color: C.textSecondary, fontFamily: "Cairo_500Medium", fontSize: 13, lineHeight: 22, textAlign: "center", paddingHorizontal: 24 },
+
+  note: { ...ROW, alignItems: "flex-start", gap: 8, marginTop: 4, padding: 12, borderRadius: R.md, backgroundColor: C.surfaceContainer },
+  noteText: { flex: 1, color: C.textMuted, fontFamily: "Cairo_500Medium", fontSize: 11, lineHeight: 19, textAlign: "right" },
+});

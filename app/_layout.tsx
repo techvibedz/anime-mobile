@@ -402,6 +402,7 @@ function AuthGate() {
         <Stack.Screen name="user/[id]" />
         <Stack.Screen name="admin/chats" />
         <Stack.Screen name="admin/chat/[id]" />
+        <Stack.Screen name="admin/health" />
         <Stack.Screen name="chat" />
         <Stack.Screen name="scraper-debug" />
         <Stack.Screen name="auth-callback" options={{ animation: "none" }} />

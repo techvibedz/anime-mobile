@@ -71,11 +71,34 @@ type EpisodeLike = {
 // title. One anime arrives from witanime and anime4up with different hrefs, so
 // href alone lets cross-source duplicates through — and the same source can
 // spell the title differently ("World Is Dancing" vs "World is dancing").
+// witanime rotates its TLD (.site/.life/.you) and cached pages can straddle a
+// rotation, so the href key drops the TLD (same rule as lib/history normAnimeKey).
+function hrefAnimeKey(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    const labels = u.hostname.replace(/^www\./, "").split(".");
+    const sld = labels.length >= 2 ? labels[labels.length - 2] : labels[0];
+    let path = u.pathname;
+    try { path = decodeURIComponent(path); } catch {}
+    return (sld + path).replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return s.toLowerCase().replace(/\/+$/, "");
+  }
+}
+
+// "Kusuriya no Hitorigoto 3rd Season Cour 1" (witanime) and "…3rd Season"
+// (anime4up) are the same show for a one-card-per-anime feed.
+function titleAnimeKey(raw: string): string {
+  return normFuzzy(String(raw || "").replace(/[\s\-:–]*\b(?:cour|part)\s*\d+\s*$/i, ""));
+}
+
 export function episodeAnimeKeys(ep: EpisodeLike): string[] {
   const keys: string[] = [];
-  const href = String(ep.animeHref || "").toLowerCase().replace(/\/+$/, "").trim();
+  const href = hrefAnimeKey(String(ep.animeHref || ""));
   if (href) keys.push("h:" + href);
-  const title = normFuzzy(ep.animeTitle || "");
+  const title = titleAnimeKey(ep.animeTitle || "");
   if (title) keys.push("t:" + title);
   if (!keys.length) keys.push("x:" + String(ep.href || ep.title || ""));
   return keys;

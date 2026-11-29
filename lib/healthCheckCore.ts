@@ -69,9 +69,15 @@ export interface HealthTotals {
   overall: HealthStatus;
 }
 
+/** Groups that are historical context (last 24h of users' data), shown but NOT
+ * part of the live score: their row count changes with time (log tags come and
+ * go), which made the score move between runs with nothing actually broken. */
+export const UNSCORED_GROUPS: readonly HealthGroupId[] = ["users"];
+
 export function healthTotals(results: readonly HealthResult[]): HealthTotals {
   let ok = 0, degraded = 0, down = 0;
   for (const r of results) {
+    if (UNSCORED_GROUPS.includes(r.group)) continue;
     if (r.status === "ok") ok++;
     else if (r.status === "degraded") degraded++;
     else if (r.status === "down") down++;

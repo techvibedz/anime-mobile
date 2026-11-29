@@ -3767,7 +3767,9 @@ export function extractMixdropUrl(html: string): string | null {
 export async function extractMixdrop(embedUrl: string, referer?: string): Promise<{ url: string; type: "mp4" } | null> {
   // mixdrop.ag 301s to its rotating mirror; /f/ (file page) has no player.
   const target = embedUrl.replace(/\/f\/([a-z0-9]+)/i, "/e/$1");
-  const got = await fetchEmbed(target, 10000, referer);
+  // Without a Referer mixdrop serves a page with no player; the embed's own
+  // origin works when no embedding site is known (standalone mixdrop server).
+  const got = await fetchEmbed(target, 10000, referer || `${new URL(target).origin}/`);
   const url = got.html ? extractMixdropUrl(got.html) : null;
   return url ? { url, type: "mp4" } : null;
 }

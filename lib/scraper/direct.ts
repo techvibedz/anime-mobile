@@ -213,6 +213,9 @@ async function fetchHtmlInner(
         throw new Error("unexpected source content");
       }
       if (res.status === 404 || res.status === 410) { lastFetchNotFound = true; return null; }
+      if (res.status === 429 && identifySource(attemptUrl) === "witanime") {
+        noteWitRateLimit(429, res.headers.get("retry-after"));
+      }
       const retryable = isRetryableSourceStatus(res.status);
       if (!retryable || attempt === ATTEMPTS) return null;
       if (res.status === 429 || res.status === 503) {
@@ -1265,6 +1268,12 @@ function normalizeEmbedUrl(src: string): string {
       const codeM = u.pathname.match(/^\/([a-z0-9]{8,})/i);
       if (codeM) return `https://www.mp4upload.com/embed-${codeM[1]}.html`;
     }
+    // megamax lists every file twice (/iframe/<id> and /e/<id>); /e/ serves a
+    // page without the Inertia payload, so it always failed. One canonical URL.
+    if (/(^|\.)megamax\.me$/i.test(u.hostname)) {
+      const id = u.pathname.match(/^\/(?:e|iframe|f|v)\/([A-Za-z0-9]+)/)?.[1];
+      if (id) return `https://megamax.me/iframe/${id}`;
+    }
   } catch {}
   return src;
 }
@@ -1870,6 +1879,8 @@ export function up4QualityTag(quality: string, provider: string): string {
   return "";
 }
 
+// 8 parallel POSTs measured live without a single 429; 4 took 3-8s for 16 ids.
+const UP4_RESOLVE_WORKERS = 8;
 async function resolveUp4HashedServers(html: string, episodeUrl: string): Promise<RawServer[]> {
   const entries = parseUp4HashedEntries(html);
   const epId = parseUp4EpisodeId(html);
@@ -1909,7 +1920,7 @@ async function resolveUp4HashedServers(html: string, episodeUrl: string): Promis
   // at a time adds seconds before the list shows.
   const urls: (string | null)[] = new Array(entries.length).fill(null);
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(UP4_RESOLVE_WORKERS, entries.length) }, async () => {
     while (next < entries.length) {
       const i = next++;
       urls[i] = await resolveOne(entries[i]);
@@ -2118,6 +2129,21 @@ function witSessionCookie(response: Response): string {
   return pairs.join("; ");
 }
 
+// WitAnime 429s an IP for minutes once it sees a burst. The hidden WebView
+// shares that IP, so falling back to it after a 429 only sat there for its 30s
+// timeout (device logs: "webview:witanime timeout" right after "http" fails)
+// while sending more requests that extend the ban. Remember the 429 briefly:
+// callers skip the WebView/retries and let anime3rb/anime4up fill the list.
+let witRateLimitedUntil = 0;
+export function noteWitRateLimit(status: number, retryAfter?: string | null): void {
+  if (status !== 429) return;
+  const hinted = retryAfterMs(retryAfter ?? null, 5 * 60_000);
+  witRateLimitedUntil = Date.now() + Math.max(hinted, 60_000);
+}
+export function isWitRateLimited(): boolean {
+  return Date.now() < witRateLimitedUntil;
+}
+
 // WitAnime's player endpoints answer only requests that look like Chrome's own:
 // without client hints + fetch metadata, /sources returns 404 and every gate
 // 404s, so the fast path silently fell back to the slow WebView scrape (whose
@@ -2171,7 +2197,8 @@ async function resolveWitManifestServers(
   const call = async (url: string, init: RequestInit) => {
     for (let attempt = 0; ; attempt++) {
       const got = await fetchWitPlayerResponse(url, init).catch(() => null);
-      if (got?.response.status !== 429 || attempt >= 2) return got;
+      if (got?.response.status === 429 && attempt >= 1) noteWitRateLimit(429, got.response.headers.get("retry-after"));
+      if (got?.response.status !== 429 || attempt >= 1) return got;
       await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
     }
   };
@@ -2215,7 +2242,9 @@ async function resolveWitManifestServers(
 // provider extractors can feed the native player.
 export async function scrapeWitanimeEpisodePageDirect(
   episodeUrl: string,
+  onProgress?: () => void,
 ): Promise<{ servers: RawServer[]; episodeTitle: string; animeTitle: string } | null> {
+  if (isWitRateLimited()) return null;
   const base = await getWitBase();
   const resolvedEpisodeUrl = rewriteWitUrl(episodeUrl, base);
   const page = await fetchWitPlayerResponse(resolvedEpisodeUrl, {
@@ -2230,8 +2259,14 @@ export async function scrapeWitanimeEpisodePageDirect(
       Referer: base + "/",
     },
   }).catch(() => null);
+  if (page?.response.status === 429) {
+    noteWitRateLimit(429, page.response.headers.get("retry-after"));
+    return null;
+  }
   const html = page?.response.ok && !looksLikeCfChallenge(page.text) ? page.text : await fetchHtml(resolvedEpisodeUrl, base + "/");
   if (!html) return null;
+  // Page in hand: the manifest walk below is progressing, not hanging.
+  onProgress?.();
   const servers = parseWitServers(html);
   if (servers.length === 0) servers.push(...await resolveWitManifestServers(html, resolvedEpisodeUrl, page ? witSessionCookie(page.response) : ""));
   if (servers.length === 0) return null;
@@ -3158,6 +3193,9 @@ export function parseAnime4upSubtitles(html: string): MediaSubtitle[] {
 // Highest-bandwidth variant of an HLS master playlist (null when the playlist
 // is already a media playlist or malformed).
 export function pickHighestHlsVariant(playlist: string, masterUrl?: string): string | null {
+  // Variants that pull audio from a separate rendition group are video-only
+  // on their own — picking one silently drops the sound. Keep the master.
+  if (/^#EXT-X-MEDIA:[^\n]*TYPE=AUDIO[^\n]*URI=/im.test(String(playlist || ""))) return null;
   const lines = String(playlist || "").split(/\r?\n/);
   let best: { bw: number; url: string } | null = null;
   for (let i = 0; i < lines.length; i++) {
@@ -3196,26 +3234,13 @@ export async function extractAnime4upCdn(iframeUrl: string): Promise<{ url: stri
   const stream = parseAnime4upStreamUrl(html);
   if (!stream) return null;
   const subtitles = parseAnime4upSubtitles(html);
-  try {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch(stream, {
-        signal: controller.signal,
-        headers: {
-          "User-Agent": BROWSER_UA,
-          Accept: "application/vnd.apple.mpegurl, application/x-mpegURL, */*",
-        },
-      });
-      if (res.ok) {
-        const best = pickHighestHlsVariant(await res.text(), stream);
-        if (best) return { url: best, type: "hls", subtitles };
-      }
-    } finally {
-      clearTimeout(t);
-    }
-  } catch {}
-  // Playlist unresolved — hand over the master and let the player adapt.
+  // Hand the player the MASTER playlist, never a hand-picked variant:
+  //  - anime4up3 (S4) ships audio as a separate EXT-X-MEDIA rendition; its
+  //    video variant is video-only, so pinning it played with NO SOUND.
+  //  - S1/S2 masters carry 360p→1080p; pinning 1080p made slow links wait
+  //    ~14s (crowd avg) for 3.7 MB segments. ExoPlayer's ABR starts at what
+  //    the link sustains and climbs to 1080p within a few segments.
+  // It also saves the extra playlist round-trip before playback can begin.
   return { url: stream, type: "hls", subtitles };
 }
 
@@ -3440,7 +3465,7 @@ export async function extractGoogleDrive(embedUrl: string): Promise<{ url: strin
 }
 
 // Dean-Edwards unpacker — same algorithm as the WebView collector's.
-function unpackPacked(p: string, a: number, c: number, k: string[]): string {
+export function unpackPacked(p: string, a: number, c: number, k: string[]): string {
   const chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const baseN = (n: number, r: number): string => {
     let s = "";
@@ -3505,14 +3530,54 @@ export function extractVkUrl(html: string): string | null {
   return null;
 }
 
+// vk's video_ext.php became a client-rendered shell (window.isBFF) with no
+// player data, so every vk server failed (22 device-log failures in 5 days).
+// The legacy in-page endpoint still answers anonymously with the full player
+// config (url144…url1080 progressive MP4 + hls), bound to the caller's IP.
+const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+async function fetchVkAlVideo(oid: string, id: string, hash: string, referer: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch("https://vkvideo.ru/al_video.php?act=show", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        // A mobile UA gets the touch layout, which carries no url*/hls fields.
+        // The media URLs it returns play fine with the mobile player UA.
+        "User-Agent": DESKTOP_UA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Requested-With": "XMLHttpRequest",
+        Referer: referer,
+        Origin: "https://vkvideo.ru",
+      },
+      body: `act=show&al=1&video=${encodeURIComponent(`${oid}_${id}`)}${hash ? `&hash=${encodeURIComponent(hash)}` : ""}`,
+    });
+    return res.ok ? await res.text() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function extractVk(embedUrl: string): Promise<{ url: string; type: "hls" | "mp4" } | null> {
   const canonical = new URL(embedUrl);
   if (canonical.hostname === "vkvideo.ru") canonical.hostname = "vk.com";
-  const got = await fetchEmbed(canonical.toString(), 10000, "https://vk.com/");
-  const url = got.html && extractVkUrl(got.html);
+  const oid = canonical.searchParams.get("oid") || "";
+  const vid = canonical.searchParams.get("id") || "";
+  const hash = canonical.searchParams.get("hash") || "";
+  // The JSON endpoint first: the HTML page no longer carries sources.
+  let html = oid && vid ? await fetchVkAlVideo(oid, vid, hash, embedUrl) : null;
+  let url = html ? extractVkUrl(html) : null;
+  if (!url) {
+    const got = await fetchEmbed(canonical.toString(), 10000, "https://vk.com/");
+    html = got.html;
+    url = html ? extractVkUrl(html) : null;
+  }
   if (!url) return null;
   const candidates = [url];
-  const failover = got.html?.match(/"failover_host"\s*:\s*"([^"]+)"/)?.[1];
+  const failover = html?.match(/"failover_host"\s*:\s*"([^"]+)"/)?.[1];
   if (failover && /(^|\.)(?:vkuser\.net|okcdn\.ru)$/i.test(failover) && /(^|\.)(?:vkuser\.net|okcdn\.ru)$/i.test(new URL(url).hostname)) {
     const alternate = new URL(url);
     alternate.hostname = failover;
@@ -3524,7 +3589,8 @@ export async function extractVk(embedUrl: string): Promise<{ url: string; type: 
   return null;
 }
 
-export async function extractShare4max(embedUrl: string): Promise<{ url: string; type: "hls" | "mp4" } | null> {
+export async function extractShare4max(rawEmbedUrl: string): Promise<{ url: string; type: "hls" | "mp4" } | null> {
+  const embedUrl = normalizeEmbedUrl(rawEmbedUrl);
   const got = await fetchEmbed(embedUrl, 8000);
   const data = got.html?.match(/<script\b[^>]*data-page=["']app["'][^>]*>([\s\S]*?)<\/script>/i)?.[1];
   if (!data) return null;
@@ -3542,31 +3608,134 @@ export async function extractShare4max(embedUrl: string): Promise<{ url: string;
     streams = (await response.json())?.props?.streams?.data;
   } finally { clearTimeout(timer); }
   if (!Array.isArray(streams)) return null;
-  // Megamax aggregates mirrors (earnvids, lulustream, voe, mp4upload, mega, …).
-  // Only taking mp4upload left most episodes unplayable — many carry no
-  // mp4upload mirror at all. Try every mirror we can resolve natively, best
-  // quality first, and keep the first that actually serves bytes.
-  for (const stream of streams.sort((a, b) => parseInt(b.label) - parseInt(a.label))) {
-    for (const mirror of stream.mirrors || []) {
-      if (typeof mirror.link !== "string") continue;
-      let url: string;
-      try { url = new URL(mirror.link, got.finalUrl).toString(); } catch { continue; }
-      const driver = String(mirror.driver || "").toLowerCase();
-      const host = new URL(url).hostname;
-      let resolved: { url: string; type: "hls" | "mp4" } | null = null;
-      let provider = classifyProvider(url);
-      if (driver === "mp4upload" && /(^|\.)mp4upload\.com$/i.test(host)) {
-        resolved = await extractMp4upload(url).catch(() => null);
-        provider = "mp4upload";
-      } else if (driver === "voe") {
-        resolved = await extractVoe(url).catch(() => null);
-      } else if (driver === "earnvids" || driver === "lulustream" || provider === "streamwish" || provider === "luluvdo") {
-        resolved = await extractPackedEmbed(url).catch(() => null);
-      }
-      if (resolved && await probeMediaUrl(resolved.url, videoPlaybackHeaders(resolved.url, url, provider))) return resolved;
-    }
+  // Megamax aggregates mirrors (earnvids, lulustream, mixdrop, savefiles,
+  // voe, mp4upload, …). Resolving them one by one took 10-16s and usually
+  // ended empty: earnvids only serves its player with the embedding site as
+  // Referer (bare GET = landing page) and mixdrop/savefiles had no resolver.
+  // Now every mirror of every quality resolves IN PARALLEL with the megamax
+  // Referer, each result is range-probed with the exact headers playback will
+  // send (videoPlaybackHeaders(<url>, megamax, "share4max")), and the best
+  // quality with a live mirror wins.
+  const referer = (() => { try { return new URL(got.finalUrl).origin + "/"; } catch { return "https://megamax.me/"; } })();
+  const groups = (streams as any[])
+    .filter((stream) => Array.isArray(stream?.mirrors))
+    .sort((a, b) => (parseInt(b.label) || 0) - (parseInt(a.label) || 0))
+    .map((stream) => {
+      const attempts = (stream.mirrors as any[]).map(async (mirror) => {
+        if (typeof mirror?.link !== "string") throw new Error("no link");
+        const url = new URL(mirror.link, got.finalUrl).toString();
+        const resolved = await withDeadline(resolveMegamaxMirror(url, String(mirror.driver || ""), referer), 12000);
+        if (!resolved) throw new Error("unresolved");
+        if (!await probeMediaUrl(resolved.url, videoPlaybackHeaders(resolved.url, embedUrl, "share4max"))) throw new Error("unreachable");
+        return resolved;
+      });
+      return firstFulfilled(attempts);
+    });
+  for (const group of groups) {
+    const winner = await group;
+    if (winner) return winner;
   }
   return null;
+}
+
+function withDeadline<T>(promise: Promise<T | null>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(null); });
+  });
+}
+
+/** First promise to fulfil, or null once every one has rejected. */
+function firstFulfilled<T>(promises: Promise<T>[]): Promise<T | null> {
+  if (!promises.length) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let pending = promises.length;
+    for (const p of promises) {
+      p.then(resolve, () => { if (--pending === 0) resolve(null); });
+    }
+  });
+}
+
+async function resolveMegamaxMirror(url: string, driverRaw: string, referer: string): Promise<{ url: string; type: "hls" | "mp4" } | null> {
+  const driver = driverRaw.toLowerCase();
+  const host = new URL(url).hostname.toLowerCase();
+  const provider = classifyProvider(url);
+  // A mirror is only followed to the host its driver names (no open redirect
+  // into arbitrary pages via a spoofed driver label).
+  if (driver === "mp4upload") return provider === "mp4upload" ? extractMp4upload(url) : null;
+  if (provider === "mp4upload") return extractMp4upload(url);
+  if (driver === "voe" || provider === "voe") return extractVoe(url);
+  if (driver === "mixdrop" || provider === "mixdrop") return extractMixdrop(url, referer);
+  if (driver === "savefiles" || provider === "uqload" || /(^|\.)savefiles\.com$/.test(host)) return extractXfsEmbed(url, referer);
+  if (driver === "earnvids" || driver === "lulustream" || driver === "streamwish" || driver === "filemoon" ||
+      provider === "streamwish" || provider === "luluvdo" || provider === "streamruby") {
+    return extractPackedEmbed(url, referer);
+  }
+  // byse (SPA) / Fileserve ("Video mod is disabled") have no static player.
+  return null;
+}
+
+// mixdrop: the packed player sets MDCore.wurl to a protocol-relative signed
+// MP4 (…mxcontent.net/v2/<id>.mp4?s=…&e=…) that serves Range requests without
+// any Referer — a native progressive file (downloadable too).
+export function extractMixdropUrl(html: string): string | null {
+  const sources = [html];
+  for (const m of html.matchAll(/\}\s*\(\s*'((?:[^'\\]|\\.)*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'((?:[^'\\]|\\.)*)'\s*\.\s*split\s*\(\s*'\|'\s*\)/g)) {
+    try { sources.push(unpackPacked(m[1].replace(/\\(.)/g, "$1"), +m[2], +m[3], m[4].split("|"))); } catch {}
+  }
+  for (const text of sources) {
+    const raw = text.match(/MDCore\.wurl\s*=\s*["']([^"']+)["']/)?.[1];
+    if (!raw || !raw.trim()) continue;
+    const url = raw.startsWith("//") ? `https:${raw}` : raw;
+    if (/^https?:\/\//i.test(url) && !DECOY_RE.test(url)) return url;
+  }
+  return null;
+}
+
+export async function extractMixdrop(embedUrl: string, referer?: string): Promise<{ url: string; type: "mp4" } | null> {
+  // mixdrop.ag 301s to its rotating mirror; /f/ (file page) has no player.
+  const target = embedUrl.replace(/\/f\/([a-z0-9]+)/i, "/e/$1");
+  const got = await fetchEmbed(target, 10000, referer);
+  const url = got.html ? extractMixdropUrl(got.html) : null;
+  return url ? { url, type: "mp4" } : null;
+}
+
+// XFileSharing-script hosts (uqload, savefiles): the embed page is just a
+// "click to play" form that POSTs op=embed&file_code=<code> to /dl; that
+// response is the jwplayer page with `sources:[{file:"…master.m3u8"}]`
+// (plain or packed). Verified live 2026-11-29: CDN serves without Referer.
+export async function extractXfsEmbed(embedUrl: string, referer?: string): Promise<{ url: string; type: "hls" | "mp4" } | null> {
+  let u: URL;
+  try { u = new URL(embedUrl); } catch { return null; }
+  const code = u.pathname.replace(/\.html$/i, "").split("/").pop()?.split("-").pop() || "";
+  if (!/^[a-z0-9]{6,}$/i.test(code)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`${u.origin}/dl`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "User-Agent": BROWSER_UA,
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Referer: `${u.origin}/e/${code}`,
+        Origin: u.origin,
+      },
+      body: `op=embed&file_code=${encodeURIComponent(code)}&auto=1&referer=${encodeURIComponent(referer || "")}`,
+    });
+    if (res.status === 404 || res.status === 410) { markDeadEmbed(embedUrl); return null; }
+    if (!res.ok) return null;
+    const html = await res.text();
+    if (isDeadEmbedPage(res.status, html)) { markDeadEmbed(embedUrl); return null; }
+    const plain = html.match(/sources\s*:\s*\[\s*\{\s*file\s*:\s*["']([^"']+)["']/)?.[1];
+    const url = (plain && /^https?:\/\//.test(plain) ? plain : null) || extractFromPacked(html) || pickMediaUrl(html);
+    return url ? { url, type: mediaType(url) } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function isMp4uploadMediaUrl(raw: string): boolean {

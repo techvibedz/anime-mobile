@@ -76,6 +76,7 @@ import {
   providerFailureMode,
   providerRank,
   providerSupportsAdaptivePlayback,
+  hasNativeExtractor,
   qualityScore,
   sortVideoServers,
   videoContentType,
@@ -1665,9 +1666,10 @@ export default function WatchScreen() {
     const speedHosts = groupHosts(servers.map((x) => x.server));
     const speedOf = (s: ServerState) => serverVerdict({ ...s.server, videoUrl: s.videoUrl }, speedHosts.get(groupKey(s.server)));
     const live = (s: ServerState) => !isKnownDeadEmbed(getIframeUrl(s.server));
-    // Embed-only (WebView) servers are a last resort: offered only when no
-    // native-player server exists for this episode.
-    const hasNative = servers.some((s) => live(s) && !isEmbedOnly(s));
+    // WebView-only servers (no native extractor: generic hosts, vikingfile,
+    // okru, gates…) are a last resort: hidden once two native-player servers
+    // exist, since they mostly time out in the hidden scraper.
+    const hasNative = servers.filter((s) => live(s) && hasNativeExtractor(s.server.provider)).length >= 2;
     const statOf = (s: ServerState) => serverHealth.get(healthKey(s.server.source, s.server.provider));
     // anime3rb is pinned as "recommended" — unless the crowd says its host is
     // failing right now, in which case it competes on health like the rest.
@@ -1676,7 +1678,7 @@ export default function WatchScreen() {
     return servers
       .map((s, orig) => ({ s, orig }))
       // Deleted uploads (proven dead during validation) are never offered.
-      .filter(({ s }) => live(s) && (!hasNative || !isEmbedOnly(s)))
+      .filter(({ s }) => live(s) && (!hasNative || hasNativeExtractor(s.server.provider)))
       .sort((a, b) => {
         // Measured on THIS connection unable to sustain its bitrate (or on a
         // host that crawled for a sibling) → after everything else, even the

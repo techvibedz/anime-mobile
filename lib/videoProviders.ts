@@ -77,7 +77,8 @@ export const PROVIDER_POLICIES: Record<string, ProviderPolicy> = {
   share4max: { patterns: ["share4max", "megamax"], rank: 7, resolution: "directThenWebView", failureMode: "failed", supported: true },
   streamruby: { patterns: ["rubyvidhub", "streamruby", "rubystm", "ruby"], rank: 7, resolution: "directThenWebView", failureMode: "failed", supported: true },
   doodstream: { patterns: ["doodstream", "dood\\.", "dsvplay", "d-s\\.io", "vidply", "ds2play", "ds2video", "d0o0d", "do0od", "all3do", "doply", "playmogo"], rank: 5, resolution: "directThenWebView", failureMode: "failed", supported: true },
-  uqload: { patterns: ["uqload"], rank: 8, resolution: "directThenWebView", failureMode: "failed", supported: true },
+  uqload: { patterns: ["uqload", "savefiles\\.com"], rank: 8, resolution: "directThenWebView", failureMode: "failed", supported: true },
+  mixdrop: { patterns: ["mixdrop", "mxdrop", "mixdrp", "mdbekjwqa", "mdy48tn97"], rank: 6, resolution: "directThenWebView", failureMode: "failed", supported: true, downloadable: true },
   okru: { patterns: ["ok\\.ru", "odnoklassniki"], rank: 6, resolution: "directThenWebView", failureMode: "failed", supported: true, adaptive: true },
   videas: { patterns: ["app\\.videas\\.fr"], rank: 3, resolution: "directThenWebView", failureMode: "failed", supported: true },
   videa: { patterns: ["videa\\.", "vidvaita", "vidit", "videakid"], rank: 3, resolution: "directThenWebView", failureMode: "failed", supported: true },
@@ -141,6 +142,19 @@ export function isProviderSupported(provider: string): boolean {
 export function isDirectProvider(provider: string): boolean {
   const policy = providerPolicy(provider);
   return policy.supported && policy.resolution !== "webview";
+}
+
+// Providers resolveVideoFresh (lib/api.ts) can turn into a media URL without
+// a WebView. Everything else (vikingfile, okru, dailymotion, unknown "generic"
+// hosts, WitAnime gates) only plays through a 40s hidden-WebView scrape or an
+// embedded web player — the "servers that don't work" in the picker.
+const NATIVE_EXTRACTOR_PROVIDERS = new Set([
+  "vid3rb", "anime4upcdn", "mp4upload", "streamwish", "voe", "share4max", "streamruby",
+  "doodstream", "uqload", "mixdrop", "videas", "videa", "vk", "mega", "gdrive", "luluvdo", "local",
+]);
+
+export function hasNativeExtractor(provider: string): boolean {
+  return NATIVE_EXTRACTOR_PROVIDERS.has(provider);
 }
 
 export function isDownloadProvider(provider: string): boolean {

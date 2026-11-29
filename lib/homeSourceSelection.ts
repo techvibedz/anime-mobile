@@ -80,10 +80,32 @@ function hrefAnimeKey(raw: string): string {
   }
 }
 
-// "Kusuriya no Hitorigoto 3rd Season Cour 1" (witanime) and "…3rd Season"
-// (anime4up) are the same show for a one-card-per-anime feed.
-function titleAnimeKey(raw: string): string {
-  return normFuzzy(String(raw || "").replace(/[\s\-:–]*\b(?:cour|part)\s*\d+\s*$/i, ""));
+// witanime and anime4up spell the same show differently; observed pairs:
+//   "Aoashi Season 2"               ~ "Ao Ashi Season 2"
+//   "Ranma1/2 3rd Season"           ~ "Ranma ½ (2024) 3rd Season"
+//   "…Second Season- Cour 2"        ~ "…Second Season Part 2"
+//   "Kusuriya … 3rd Season Cour 1"  ~ "Kusuriya … 3rd Season"
+//   "TOUGEN ANKI ~Nikko…-hen~"      ~ "Tougen Anki: Nikko…-hen"
+//   "Magical★Explorer"              ~ "Magical Explorer"
+// So: unify season spellings, drop "(year)" and a trailing Cour/Part N (one
+// card per anime anyway), then glue — no spaces or punctuation at all.
+export function titleAnimeKey(raw: string): string {
+  const keep = "a-z0-9\u0600-\u06ff";
+  let s = String(raw || "").normalize("NFKD").toLowerCase()
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\u2044/g, "/") // NFKD turns the "one half" glyph into 1, U+2044, 2
+    .replace(/\((?:19|20)\d{2}\)/g, " ")
+    .replace(/(\d+)\s*(?:st|nd|rd|th)\s+season/g, "season $1")
+    .replace(/\bseason\s*(\d+)/g, "season$1")
+    .replace(new RegExp(`[^${keep}]+$`), "")
+    .replace(new RegExp(`[^${keep}]*\\b(?:cour|part)\\s*\\d+$`), "");
+  s = s.replace(new RegExp(`[^${keep}]+`, "g"), "");
+  // Romaji long-vowel spellings differ per uploader: "Gensou"/"Genso",
+  // "Juuou"/"Jyu-Oh", "Kyouran"/"Kyoran". Fold them (whole-title keys, so a
+  // false merge would need two titles identical up to vowel length).
+  s = s.replace(/jy/g, "j").replace(/oh(?=[^aeiou]|$)/g, "o")
+    .replace(/ou/g, "o").replace(/oo/g, "o").replace(/uu/g, "u");
+  return s || normFuzzy(raw || "");
 }
 
 export function episodeAnimeKeys(ep: EpisodeLike): string[] {
@@ -105,8 +127,28 @@ export function dedupeRecentEpisodes<T extends EpisodeLike>(
   for (const ep of eps) {
     const keys = episodeAnimeKeys(ep);
     if (keys.some((key) => seen.has(key))) continue;
+    if (truncatedTitleSeen(keys, seen)) continue;
     for (const key of keys) seen.add(key);
     out.push(ep);
   }
   return out;
+}
+
+// One source sometimes cuts a long light-novel title short: "Mezametara
+// Saikyou Soubi to Uchuusenmochi Datta node" vs the full "…Datta node,
+// Ikkodate Mezashite…". Long keys that are a prefix of each other are the
+// same show — unless the extra tail is a sequel marker (season2, ii, movie…).
+const PREFIX_MIN = 24;
+const SEQUEL_TAIL = /^(?:season|\d|ii|movie|film|ova|oad|special|final|shin|zoku|kan)/;
+function truncatedTitleSeen(keys: string[], seen: Set<string>): boolean {
+  const t = keys.find((k) => k.startsWith("t:"))?.slice(2);
+  if (!t || t.length < PREFIX_MIN) return false;
+  for (const key of seen) {
+    if (!key.startsWith("t:")) continue;
+    const other = key.slice(2);
+    if (other.length < PREFIX_MIN) continue;
+    const [short, long] = other.length <= t.length ? [other, t] : [t, other];
+    if (short !== long && long.startsWith(short) && !SEQUEL_TAIL.test(long.slice(short.length))) return true;
+  }
+  return false;
 }

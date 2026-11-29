@@ -15,7 +15,7 @@ import { Image } from "expo-image";
 import { useLocalSearchParams, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { fetchHome, fetchRecent } from "../../lib/api";
+import { fetchHome, fetchRecent, fetchRecentArchive } from "../../lib/api";
 import type { AnimeItem, EpisodeItem, HomeSection } from "../../lib/api";
 import { MalCardBadge } from "../../components/MalRating";
 import { CompletionBadge } from "../../components/CompletionBadge";
@@ -51,41 +51,84 @@ function episodeNumberFrom(item: EpisodeItem): number | null {
 const PAD = S.paddingContent;
 const GAP = S.gapRelaxed;
 
-// Witanime serves a fixed batch, and dedup can discard repeated anime, so
-// FILL_TARGET (≈4 rows) is the
-// minimum number of *fresh* items we try to gather per fetch cycle; the loop
-// over-fetches pages (bounded by MAX_PAGES_PER_FILL) until it's met. In the
-// common case page 1 already clears the bar and only one network trip happens.
-const FILL_TARGET = 16;
+// The "new episodes" feed is two sources back to back: witanime's own short
+// new-episodes feed (~4 pages, strictly newest-first), then anime4up's recent
+// archive from ITS page 1 for endless scrolling. The archive overlaps witanime
+// heavily under different spellings, so everything runs through one shared
+// per-anime dedupe (dedupeRecentEpisodes — see titleAnimeKey).
+type FeedSource = "wit" | "archive";
+type FeedCursor = { src: FeedSource; page: number; done: boolean };
+const FEED_START: FeedCursor = { src: "wit", page: 1, done: false };
+
+// One cycle gathers ~FILL_TARGET fresh cards (≈3-4 rows), fetching pages
+// PAGES_PER_BATCH at a time in parallel, bounded by MAX_PAGES_PER_FILL.
+const FILL_TARGET = 12;
 const MAX_PAGES_PER_FILL = 8;
 const PAGES_PER_BATCH = 4;
 
+function fetchFeedPage(src: FeedSource, page: number, prefetch = false) {
+  return (src === "wit" ? fetchRecent(page) : fetchRecentArchive(page, { directOnly: prefetch })).catch(() => null);
+}
+
 /**
- * Fetches `recently updated` pages starting at `fromPage`, deduping against the
- * shared `seen` Set, until it has collected ~FILL_TARGET new items (or runs out
- * of pages). Returns the fresh items, the next unfetched page, and whether more
- * pages remain — so callers fill the screen in one cycle instead of trickling.
+ * Warm the next cycle's pages into the page cache while the user is still
+ * reading, so reaching the bottom is instant. A whole cycle's worth: the first
+ * archive pages mostly repeat witanime's shows (deduped away), so one batch
+ * of lookahead wasn't enough to produce fresh cards.
  */
-async function fillRecent(fromPage: number, seen: Set<string>) {
-  let page = fromPage;
-  let more = true;
-  const collected: EpisodeItem[] = [];
+function prefetchFeed(cur: FeedCursor) {
+  if (cur.done) return;
+  // Two waves of PAGES_PER_BATCH, not all at once: each archive page also
+  // costs an AniList lookup, and a burst of 8 trips its rate limit.
+  const wave = (from: number) =>
+    Promise.all(Array.from({ length: PAGES_PER_BATCH }, (_, i) => fetchFeedPage(cur.src, from + i, true)));
+  void wave(cur.page).then(() => wave(cur.page + PAGES_PER_BATCH));
+}
+
+/**
+ * Fetches pages from `cur`, deduping against the shared `seen` Set. Pages are
+ * requested in parallel but consumed in order, and each page's fresh cards are
+ * handed to `onChunk` as soon as it (and every page before it) has landed —
+ * so the grid grows progressively instead of after the whole batch.
+ */
+async function fillFeed(
+  cur: FeedCursor,
+  seen: Set<string>,
+  onChunk: (items: EpisodeItem[]) => boolean, // false ⇒ stale, stop
+): Promise<FeedCursor> {
+  let { src, page, done } = cur;
+  let gathered = 0;
   let fetched = 0;
-  while (fetched < MAX_PAGES_PER_FILL && more && collected.length < FILL_TARGET) {
-    const count = Math.min(PAGES_PER_BATCH, MAX_PAGES_PER_FILL - fetched);
-    const batch = await Promise.all(
-      Array.from({ length: count }, (_, offset) => fetchRecent(page + offset).catch(() => null)),
-    );
-    for (const res of batch) {
-      if (!res?.success) { more = false; break; }
-      page += 1;
+  let failures = 0;
+  while (!done && gathered < FILL_TARGET && fetched < MAX_PAGES_PER_FILL && failures < 2) {
+    const requests = Array.from({ length: PAGES_PER_BATCH }, (_, i) => fetchFeedPage(src, page + i));
+    for (const request of requests) {
+      let res = await request;
+      // May have joined a direct-only prefetch that missed; retry once with
+      // the full (WebView-backed) path.
+      if (!res?.success && src === "archive") res = await fetchFeedPage(src, page);
       fetched += 1;
-      more = res.data.hasNext;
-      for (const e of dedupeRecentEpisodes(res.data.episodes, seen)) collected.push(e);
-      if (!more) break;
+      if (!res?.success) {
+        // witanime unreachable → move on to the archive. An archive page that
+        // timed out is skipped; two in one cycle ends it (scroll again to retry).
+        if (src === "wit") { src = "archive"; page = 1; break; }
+        failures += 1;
+        page += 1;
+        continue;
+      }
+      page += 1;
+      const fresh = dedupeRecentEpisodes(res.data.episodes, seen);
+      if (fresh.length) {
+        if (!onChunk(fresh)) return { src, page, done };
+        gathered += fresh.length;
+      }
+      if (!res.data.hasNext) {
+        if (src === "wit") { src = "archive"; page = 1; } else done = true;
+        break;
+      }
     }
   }
-  return { collected, nextPage: page, more };
+  return { src, page, done };
 }
 
 /* Memoized grid cell — keeps the whole grid from re-rendering its visible
@@ -135,7 +178,7 @@ export default function SeeAllScreen() {
   const [hasNext, setHasNext] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [episodePopup, setEpisodePopup] = useState<EpisodeItem | null>(null);
-  const pageRef = useRef(1);
+  const cursorRef = useRef<FeedCursor>(FEED_START);
   const seenRef = useRef<Set<string>>(new Set());
   const isPaginated = sectionId === "recently_updated";
   const isEpisodeType = type === "episode";
@@ -149,15 +192,27 @@ export default function SeeAllScreen() {
   const loadFirst = useCallback(async () => {
     if (isPaginated) {
       const gen = ++genRef.current;
-      loadingMoreRef.current = false;
+      // Hold the load-more lock for the whole (re)load: during a refresh
+      // hasNext is still true and cards stream in, so onEndReached would
+      // otherwise start a load-more from the OLD cursor mid-refresh.
+      loadingMoreRef.current = true;
       setLoadingMore(false);
       const seen = new Set<string>();
-      const { collected, nextPage, more } = await fillRecent(1, seen);
+      let first = true;
+      const cur = await fillFeed(FEED_START, seen, (fresh) => {
+        if (gen !== genRef.current) return false;
+        // First chunk replaces (a pull-to-refresh keeps the old grid on screen
+        // until new cards exist), later chunks append.
+        if (first) { first = false; seenRef.current = seen; setItems(fresh); }
+        else setItems((prev) => [...prev, ...fresh]);
+        return true;
+      });
       if (gen !== genRef.current) return;
-      seenRef.current = seen;
-      setItems(collected);
-      setHasNext(more);
-      pageRef.current = nextPage - 1; // last page actually fetched
+      loadingMoreRef.current = false;
+      if (first) { seenRef.current = seen; setItems([]); }
+      cursorRef.current = cur;
+      setHasNext(!cur.done);
+      prefetchFeed(cur);
     } else {
       const res = await fetchHome();
       if (res.success) {
@@ -182,14 +237,15 @@ export default function SeeAllScreen() {
     const gen = genRef.current;
     setLoadingMore(true);
     try {
-      // Over-fetch pages until we've gathered ~a screenful of fresh items, so a
-      // single trigger fills the grid instead of trickling one row at a time
-      // (and the sparse-page case — a whole page deduped away — is absorbed here).
-      const { collected, nextPage, more } = await fillRecent(pageRef.current + 1, seenRef.current);
+      const cur = await fillFeed(cursorRef.current, seenRef.current, (fresh) => {
+        if (gen !== genRef.current) return false;
+        setItems((prev) => [...prev, ...fresh]);
+        return true;
+      });
       if (gen !== genRef.current) return;
-      if (collected.length) setItems((prev) => [...prev, ...collected]);
-      pageRef.current = nextPage - 1;
-      setHasNext(more);
+      cursorRef.current = cur;
+      setHasNext(!cur.done);
+      prefetchFeed(cur);
     } catch {} finally {
       if (gen === genRef.current) {
         loadingMoreRef.current = false;
@@ -227,7 +283,13 @@ export default function SeeAllScreen() {
           />
         }
         ListHeaderComponent={<Text style={s.resultCount}>{isEpisodeType ? t.episodeCount(items.length) : t.scheduleCount(items.length)}</Text>}
-        ListFooterComponent={loadingMore ? <ActivityIndicator color={C.accent} style={{ paddingVertical: 20 }} /> : null}
+        ListFooterComponent={loadingMore
+          ? <ActivityIndicator color={C.accent} style={{ paddingVertical: 20 }} />
+          : isPaginated && hasNext && items.length > 0
+            // onEndReached won't re-fire if a cycle added nothing while the
+            // user sits at the bottom; this keeps the list from dead-ending.
+            ? <Pressable onPress={loadMore} style={s.moreBtn}><Text style={s.moreBtnText}>{t.retry}</Text></Pressable>
+            : null}
         renderItem={({ item }) => (
           <GridCard item={item} isEpisodeType={isEpisodeType} onPressEpisode={setEpisodePopup} width={cards.cardWidth} layout={cards.layout} />
         )}
@@ -289,6 +351,8 @@ export default function SeeAllScreen() {
 const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   resultCount: { fontFamily: "Cairo_500Medium", fontSize: 12, color: C.textMuted, textAlign: "right", marginBottom: 4 },
+  moreBtn: { alignSelf: "center", marginVertical: 16, paddingHorizontal: 20, paddingVertical: 8, borderRadius: R.pill, borderWidth: 1, borderColor: C.glassBorder, backgroundColor: C.glass },
+  moreBtnText: { fontFamily: "Cairo_600SemiBold", fontSize: 13, lineHeight: 22, color: C.textMuted },
   episodeTag: { fontFamily: "Cairo_600SemiBold", fontSize: 10, color: C.text },
 
   // Episode action modal

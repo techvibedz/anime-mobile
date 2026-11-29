@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { parseAnime4upHomeHtml, parseWitFeatured, parseWitHomeEpisodes, parseWitHomeRails, parseWitNewEpisodes } from "./direct";
-import { dedupeRecentEpisodes, loadWitanimeHome, mergeRecentEpisodes } from "../homeSourceSelection";
+import { dedupeRecentEpisodes, loadWitanimeHome, mergeRecentEpisodes, titleAnimeKey } from "../homeSourceSelection";
 
 const html = `
   <a href="https://w1.anime4up.rest/episode/anime-bleach-الحلقة-3-مترجمة/"
@@ -247,6 +247,39 @@ async function main() {
       <a href="https://witanime.site/anime/upcoming-thing"><img src="https://img.example/u.jpg" alt=""><h3>Upcoming Thing</h3></a>
     </section>`);
   assert.deepEqual(noRails, { latestMovies: [], topAnimes: [], topMovies: [] });
+
+  // witanime vs anime4up spellings of the SAME show (live pairs, 2026-11-29)
+  // must collapse; sequels must not.
+  const same: [string, string][] = [
+    ["Aoashi Season 2", "Ao Ashi Season 2"],
+    ["Ranma1/2 3rd Season", "Ranma ½ (2024) 3rd Season"],
+    ["Diamond no Ace act II -Second Season- Cour 2", "Diamond no Ace: Act II Second Season Part 2"],
+    ["Kusuriya no Hitorigoto 3rd Season Cour 1", "Kusuriya no Hitorigoto 3rd Season"],
+    ["TOUGEN ANKI ~Nikko Kegon no Taki-hen~", "Tougen Anki: Nikko Kegon no Taki-hen"],
+    ["Magical★Explorer", "Magical Explorer"],
+    ["Genso Suikoden", "Gensou Suikoden"],
+    ["Jyu-Oh Mujin DANDIVINE", "Juuou Mujin Dandivine"],
+    ["Tantei wa Mou, Shindeiru. Season2", "Tantei wa Mou, Shindeiru. Season 2"],
+  ];
+  for (const [a, b] of same) assert.equal(titleAnimeKey(a), titleAnimeKey(b), `${a} ~ ${b}`);
+  assert.notEqual(titleAnimeKey("Black Clover"), titleAnimeKey("Black Clover 2nd Season"));
+  assert.notEqual(titleAnimeKey("Ao no Hako"), titleAnimeKey("Ao no Hako Season 2"));
+
+  const feedSeen = new Set<string>();
+  const feed = dedupeRecentEpisodes([
+    { animeTitle: "Mezametara Saikyou Soubi to Uchuusenmochi Datta node, Ikkodate Mezashite Youhei toshite Jiyuu ni Ikitai", animeHref: "https://witanime.site/anime/mezametara" },
+    { animeTitle: "Tensei shitara Ken deshita", animeHref: "https://witanime.site/anime/ken" },
+    { animeTitle: "Mezametara Saikyou Soubi to Uchuusenmochi Datta node", animeHref: "https://x.shop/anime/mezametara/" },
+    { animeTitle: "Tensei shitara Ken deshita II", animeHref: "https://x.shop/anime/ken-ii/" },
+    { animeTitle: "Aoashi Season 2", animeHref: "https://witanime.you/anime/aoashi-season-2" },
+    { animeTitle: "Ao Ashi 2", animeHref: "https://witanime.site/anime/aoashi-season-2/" }, // TLD rotation
+  ], feedSeen);
+  assert.deepEqual(feed.map((e) => e.animeTitle), [
+    "Mezametara Saikyou Soubi to Uchuusenmochi Datta node, Ikkodate Mezashite Youhei toshite Jiyuu ni Ikitai",
+    "Tensei shitara Ken deshita",
+    "Tensei shitara Ken deshita II",
+    "Aoashi Season 2",
+  ]);
 
   console.log("home fallback tests passed");
 }

@@ -332,12 +332,22 @@ async function searchTitlesBatch(words: string[]): Promise<any[][]> {
     chunks.map(async (idxs) => {
       const variables: Record<string, string> = {};
       idxs.forEach((wordIdx, aliasIdx) => { variables[`s${aliasIdx}`] = words[wordIdx]; });
-      const res = await fetch(ANILIST_URL, {
+      const post = () => fetch(ANILIST_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ query: batchQuery(idxs.length), variables }),
       });
-      if (!res.ok) return; // empty result ⇒ keep
+      let res = await post();
+      if (res.status === 429) {
+        // One polite retry: AniList's per-minute window usually frees a slot fast.
+        const after = Number(res.headers.get("retry-after")) || 0;
+        await new Promise((r) => setTimeout(r, Math.min(Math.max(after, 2), 8) * 1000));
+        res = await post();
+      }
+      // A rate-limited/failed reply must NOT read as "no match": that path
+      // caches "keep" for 24h, so a burst (see-all prefetch) let finished
+      // backfill through for a day. Throw → caller fails open WITHOUT caching.
+      if (!res.ok) throw new Error(`anilist ${res.status}`);
       const json = await res.json();
       idxs.forEach((wordIdx, aliasIdx) => {
         const media = json?.data?.[`p${aliasIdx}`]?.media;
@@ -380,7 +390,19 @@ function writeFinishedCache(title: string, finished: boolean) {
 
 /** Keep only episodes that are not backfilled uploads of a finished series.
  *  Never throws: every failure keeps the item. */
-export async function filterFinishedEpisodes<T extends { animeTitle?: string | null }>(
+// Callers (the see-all grid fetches/prefetches several archive pages at once)
+// run one at a time: a parallel burst trips AniList's rate limit, and each run
+// warms the per-title cache for the next.
+let filterChain: Promise<unknown> = Promise.resolve();
+export function filterFinishedEpisodes<T extends { animeTitle?: string | null }>(
+  episodes: readonly T[],
+): Promise<T[]> {
+  const run = filterChain.then(() => filterFinishedEpisodesNow(episodes));
+  filterChain = run.catch(() => {});
+  return run;
+}
+
+async function filterFinishedEpisodesNow<T extends { animeTitle?: string | null }>(
   episodes: readonly T[],
 ): Promise<T[]> {
   const titles = [...new Set(episodes.map((e) => (e.animeTitle || "").trim()).filter(Boolean))].slice(0, 40);
@@ -426,7 +448,8 @@ export async function filterFinishedEpisodes<T extends { animeTitle?: string | n
       }
       for (const title of missing) writeFinishedCache(title, verdict.get(norm(title)) ?? false);
     } catch {
-      for (const title of missing) verdict.set(norm(title), false); // fail-open
+      // fail-open, but keep verdicts wave 1 already settled
+      for (const title of missing) if (!verdict.has(norm(title))) verdict.set(norm(title), false);
     }
   }
 

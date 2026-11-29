@@ -1781,7 +1781,7 @@ export function parseUp4Servers(html: string): RawServer[] {
  * CURRENT host (now a rotating *.shop domain that w1.anime4up.rest 307s to);
  * the old host's origin gets {"message":"Origin not allowed"}. No cookies are
  * needed, so it works from a plain fetch. */
-export type Up4HashedEntry = { token: string; name: string };
+export type Up4HashedEntry = { token: string; name: string; quality: string };
 
 /** Hashed `<li data-watch="<64 hex>">` entries with their display names. */
 export function parseUp4HashedEntries(html: string): Up4HashedEntry[] {
@@ -1802,7 +1802,9 @@ export function parseUp4HashedEntries(html: string): Up4HashedEntry[] {
     // and a "featured" star label.
     const named = m[2].match(/watch-server-name[^>]*>([^<]+)</i)?.[1];
     const name = htmlDecode((named ?? m[2].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim()) || `Server ${out.length + 1}`;
-    out.push({ token: m[1], name });
+    // Quality badge: "FHD" / "HD" / "SD" or "متعدد الجودات" (multiple qualities).
+    const quality = htmlDecode(m[2].match(/class=["'][^"']*\bquality\b[^"']*["'][^>]*>([^<]*)</i)?.[1] ?? "").replace(/\s+/g, " ").trim();
+    out.push({ token: m[1], name, quality });
   }
   return out;
 }
@@ -1819,6 +1821,22 @@ export function parseUp4LiveOrigin(html: string, fallbackUrl: string): string {
   const asset = html.match(/(https:\/\/[a-z0-9.-]+)\/wp-(?:includes|content\/themes)\//i)?.[1];
   if (asset) return asset;
   try { return new URL(fallbackUrl).origin; } catch { return UP4_BASE; }
+}
+
+/** Bracketed quality tag appended to the server name — qualityScore() and the
+ * watch screen's FHD/HD/SD badge read it from the name, exactly like the old
+ * "anime4up1 [FHD]" labels. "متعدد الجودات" (multiple qualities) depends on
+ * the host, verified 2026-11-29: anime4up's own HLS players and megamax carry
+ * a 1080p rendition (we play the top one) → FHD; on single-file hosts it is
+ * the middle copy (vik1ngfile sizes: SD 141 MB < multi 227 MB < FHD 580 MB)
+ * → HD. Unknown text → no tag. */
+export function up4QualityTag(quality: string, provider: string): string {
+  const q = quality.trim();
+  if (/^(?:fhd|full\s*hd|1080p?)$/i.test(q)) return "FHD";
+  if (/^(?:hd|720p?)$/i.test(q)) return "HD";
+  if (/^(?:sd|480p?|360p?)$/i.test(q)) return "SD";
+  if (/متعدد|multi/i.test(q)) return provider === "anime4upcdn" || provider === "share4max" ? "FHD" : "HD";
+  return "";
 }
 
 async function resolveUp4HashedServers(html: string, episodeUrl: string): Promise<RawServer[]> {
@@ -1874,7 +1892,10 @@ async function resolveUp4HashedServers(html: string, episodeUrl: string): Promis
     const src = normalizeEmbedUrl(raw);
     if (!src || seen.has(src)) return;
     seen.add(src);
-    out.push({ id: String(out.length), name: entry.name, iframeUrl: src, provider: classifyProviderWithName(src, entry.name) });
+    const provider = classifyProviderWithName(src, entry.name);
+    const tag = up4QualityTag(entry.quality, provider);
+    const name = tag ? `${entry.name} [${tag}]` : entry.name;
+    out.push({ id: String(out.length), name, iframeUrl: src, provider });
   });
   return out;
 }
@@ -3192,7 +3213,8 @@ export async function fetchAnime4upMalPlayer(malId: number, episode: number, wan
     // The player page is ~270 KB; 9s was measured to cut off healthy loads.
     const got = await fetchEmbed(iframeUrl, 15000, UP4_BASE + "/");
     if (!got.html || !anime4upMalPageMatches(got.html, episode, wantTitle)) return null;
-    return { id: `mal-${slot}`, name: `anime4up${slot} متعدد الجودات`, iframeUrl, provider: "anime4upcdn" } as RawServer;
+    // Adaptive HLS with a 1080p rendition (we play the top one) → FHD badge.
+    return { id: `mal-${slot}`, name: `anime4up${slot} [FHD]`, iframeUrl, provider: "anime4upcdn" } as RawServer;
   }));
   return pages.filter((server): server is RawServer => !!server);
 }

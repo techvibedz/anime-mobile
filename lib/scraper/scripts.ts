@@ -1070,7 +1070,12 @@ async function runClicks() {
       var tok = (li.getAttribute('data-watch') || '').trim();
       if (!/^[a-f0-9]{64}$/.test(tok)) return;
       var nameEl = li.querySelector('.watch-server-name') || li.querySelector('a');
-      hashed.push({ tok: tok, name: ((nameEl && nameEl.textContent) || '').replace(/\\s+/g, ' ').trim() });
+      var qEl = li.querySelector('.quality');
+      hashed.push({
+        tok: tok,
+        name: ((nameEl && nameEl.textContent) || '').replace(/\\s+/g, ' ').trim(),
+        quality: ((qEl && qEl.textContent) || '').replace(/\\s+/g, ' ').trim(),
+      });
     });
     if (epIdMatch && hashed.length) {
       var endpoint = location.origin + location.pathname + '?a4sl_media=1';
@@ -1085,7 +1090,16 @@ async function runClicks() {
         var src = p && typeof p.play === 'string' ? p.play : '';
         if (badIframe(src) || seen[src]) return;
         seen[src] = true;
-        out.push({ id: String(out.length), name: hashed[i].name || ('Server ' + (out.length + 1)), iframeUrl: src, provider: provider(src) });
+        // Same FHD/HD/SD tag as up4QualityTag in direct.ts: "متعدد الجودات" is
+        // 1080p-capable on anime4up's HLS players + megamax, the HD copy elsewhere.
+        var prov = provider(src);
+        var q = hashed[i].quality;
+        var tag = /^(fhd|full\\s*hd|1080p?)$/i.test(q) ? 'FHD'
+          : /^(hd|720p?)$/i.test(q) ? 'HD'
+          : /^(sd|480p?|360p?)$/i.test(q) ? 'SD'
+          : /متعدد|multi/i.test(q) ? ((prov === 'anime4upcdn' || prov === 'share4max') ? 'FHD' : 'HD') : '';
+        var nm = hashed[i].name || ('Server ' + (out.length + 1));
+        out.push({ id: String(out.length), name: tag ? nm + ' [' + tag + ']' : nm, iframeUrl: src, provider: prov });
       });
     }
   } catch (e) {}

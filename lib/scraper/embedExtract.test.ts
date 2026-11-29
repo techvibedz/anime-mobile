@@ -7,8 +7,8 @@
 
 import assert from "node:assert";
 import { extractVkUrl, isDeadEmbedPage, decodeVoeBlob, anime4upMalPageMatches, tm_isMovie } from './direct';
-import { mergeVideoServers, episodeNumberFromUrl } from '../videoProviders';
-import { buildVideaXmlRequest, extractFromPacked, extractMp4uploadUrl, extractVideaXmlUrl, extractVideasUrl, isMp4uploadMediaUrl, looksLikeCfChallenge, parseA3rbGenres, parseA3rbSynopsis, parseAnime4upEpisodeTitles, parseAnime4upRecentHtml, parseAnime4upStreamUrl, parseAnime4upSubtitles, parseUp4Episodes, parseUp4Servers, parseUp4HashedEntries, parseUp4EpisodeId, parseUp4LiveOrigin, anime4upSeasonUrls, parseWitAnimeSections, pickHighestHlsVariant, pickMediaUrl } from "./direct";
+import { mergeVideoServers, episodeNumberFromUrl, qualityScore } from '../videoProviders';
+import { buildVideaXmlRequest, extractFromPacked, extractMp4uploadUrl, extractVideaXmlUrl, extractVideasUrl, isMp4uploadMediaUrl, looksLikeCfChallenge, parseA3rbGenres, parseA3rbSynopsis, parseAnime4upEpisodeTitles, parseAnime4upRecentHtml, parseAnime4upStreamUrl, parseAnime4upSubtitles, parseUp4Episodes, parseUp4Servers, parseUp4HashedEntries, parseUp4EpisodeId, parseUp4LiveOrigin, anime4upSeasonUrls, up4QualityTag, parseWitAnimeSections, pickHighestHlsVariant, pickMediaUrl } from "./direct";
 
 let passed = 0, failed = 0;
 function test(name: string, fn: () => void) {
@@ -421,11 +421,25 @@ test("anime4up hashed server ids parse with names, episode id and live origin", 
       <span class="quality">متعدد الجودات</span></a></li>
     <li data-watch="${tok}"><a><bdi class="watch-server-name">dup</bdi></a></li></ul>
     <script>const episodeId = 157259;</script>`;
-  assert.deepEqual(parseUp4HashedEntries(html), [{ token: tok, name: "megamax" }]);
+  assert.deepEqual(parseUp4HashedEntries(html), [{ token: tok, name: "megamax", quality: "متعدد الجودات" }]);
   assert.equal(parseUp4Servers(html).length, 0, "hex ids are not embed URLs");
   assert.equal(parseUp4EpisodeId(html), "157259");
   assert.equal(parseUp4LiveOrigin(html, "https://w1.anime4up.rest/episode/x/"), "https://4i.nku67qv.shop");
   assert.equal(parseUp4LiveOrigin("<p>no assets</p>", "https://w1.anime4up.rest/episode/x/"), "https://w1.anime4up.rest");
+});
+
+test("anime4up quality labels become FHD/HD/SD tags the badge can read", () => {
+  assert.equal(up4QualityTag("FHD", "mega"), "FHD");
+  assert.equal(up4QualityTag("SD", "mp4upload"), "SD");
+  assert.equal(up4QualityTag("HD", "vk"), "HD");
+  // "multiple qualities": 1080p-capable adaptive players vs the middle copy on file hosts.
+  assert.equal(up4QualityTag("متعدد الجودات", "anime4upcdn"), "FHD");
+  assert.equal(up4QualityTag("متعدد الجودات", "share4max"), "FHD");
+  assert.equal(up4QualityTag("متعدد الجودات", "mp4upload"), "HD");
+  assert.equal(up4QualityTag("", "mp4upload"), "");
+  assert.equal(qualityScore("anime4up1 [FHD]"), 3);
+  assert.equal(qualityScore("Mp4upload [HD]"), 2);
+  assert.equal(qualityScore("Mp4upload [SD]"), 0);
 });
 
 test("anime4up season archive URLs follow the anime calendar", () => {

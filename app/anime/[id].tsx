@@ -25,6 +25,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { fetchEpisodes, fetchEpisodesUp4, fetchAnime3rbEpisodes, fetchWitanimeSections, warmAnimeDetail } from "../../lib/api";
+import { isAnime4upUrl } from "../../lib/scraper/sourceDomains";
 import type { AnimeDetail, Episode, RelatedAnimeCard } from "../../lib/api";
 import { addFavorite, removeFavorite, favoriteListOf, subscribeFavorites } from "../../lib/favorites";
 import type { FavoriteList } from "../../lib/favorites";
@@ -219,7 +220,7 @@ export default function AnimeDetailScreen() {
           let up4Updated = false;
           let a3rbUpdated = false;
           await Promise.all([
-            fetchEpisodesUp4(animeHref, title, { forceRefresh: forceRefresh && !/anime4up/i.test(animeHref), onUpdated: (fresh) => { up4Updated = true; applyUp4(fresh); } })
+            fetchEpisodesUp4(animeHref, title, { forceRefresh: forceRefresh && !isAnime4upUrl(animeHref), onUpdated: (fresh) => { up4Updated = true; applyUp4(fresh); } })
               .then((cached) => { if (!up4Updated) applyUp4(cached); }).catch(() => {}),
             /anime3rb\.com/i.test(animeHref) ? Promise.resolve() :
               fetchAnime3rbEpisodes(title, { forceRefresh, onUpdated: (fresh) => { a3rbUpdated = true; apply3rb(fresh); } })

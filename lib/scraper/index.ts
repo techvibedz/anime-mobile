@@ -1,5 +1,6 @@
 import { enqueue } from "./bus";
 import { hedge } from "./hedge";
+import { isAnime4upUrl } from "./sourceDomains";
 import {
   fetchWitListingDirect,
   fetchAnime4upRecentPageDirect,
@@ -88,7 +89,7 @@ export type RawDetail = {
 };
 
 export async function scrapeEpisodesPage(animeUrl: string, priority = false) {
-  const is4up = /anime4up/i.test(animeUrl);
+  const is4up = isAnime4upUrl(animeUrl);
   const isWit = /witanime\./i.test(animeUrl);
   const viaWebView = async (signal?: AbortSignal) => {
     const url = isWit ? rewriteWitUrl(animeUrl, await getWitBase()) : animeUrl;

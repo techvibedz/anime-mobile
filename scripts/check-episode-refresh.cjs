@@ -15,6 +15,7 @@ const payload = n => ({ success: true, data: detail(n) });
 const url = 'https://witanime.site/anime/test';
 const evaluate = (source, context) => { vm.runInNewContext(compile(source), context); return context.exports; };
 const cache = evaluate(fs.readFileSync('lib/requestCache.ts', 'utf8'), { exports: {}, setTimeout, clearTimeout });
+const up4Mirror = evaluate(fs.readFileSync('lib/scraper/up4Mirror.ts', 'utf8'), { exports: {}, URL });
 
 function api(overrides = {}) {
   const ast = astOf('lib/api.ts');
@@ -31,6 +32,8 @@ function api(overrides = {}) {
     readCloudMetadata: async () => null, writeCloudMetadata: async () => {},
     scrapeEpisodesPage: async () => detail(13), scrapeAnime3rbTitlePage: async () => detail(13),
     getCrossSourceUrl: async () => 'https://anime4up.com/anime/test', resolveAnime3rbTitleUrl: async () => 'https://anime3rb.com/titles/test',
+    canonicalSourceUrl: up4Mirror.canonicalSourceUrl,
+    isAnime4upUrl: u => { try { return up4Mirror.isAnime4upHost(new URL(u).hostname); } catch { return false; } },
     withTimeout: (promise, ms, fallback) => cache.withTimeout(promise, ms / 100, fallback), ...overrides };
   const functions = evaluate(source, ctx);
   return { ...functions, seed: (key, data, ageMs = 90_000) => stored.set(key, JSON.stringify({ ts: Date.now() - ageMs, data })),

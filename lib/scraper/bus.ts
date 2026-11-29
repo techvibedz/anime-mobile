@@ -4,7 +4,7 @@
 // from this bus. Multiple jobs run concurrently (one per slot). Callers use
 // `enqueue()` and await the result.
 
-import { getSourceCandidates } from "./sourceDomains";
+import { canonicalSourceUrl, getSourceCandidates } from "./sourceDomains";
 import { hostLabel, recordTiming, type TimingOutcome } from "./timing";
 import { markCfCleared } from "./cfGate";
 
@@ -99,6 +99,28 @@ export function _peek(): ScrapeJob | null {
   return _queue[idx]?.job ?? null;
 }
 
+// Page-link fields WebView extractors return. anime4up's live pages link its
+// rotating *.shop mirror; canonicalize those links here, once, so no extractor
+// leaks a mirror URL into app state. Media/embed fields are left alone.
+const LINK_KEYS = new Set(["href", "animeHref", "up4EpisodeUrl", "up4AnimeUrl", "animeUrl", "episodeUrl"]);
+
+export function canonicalizeLinks(value: any, depth = 0): any {
+  if (!value || typeof value !== "object" || depth > 6) return value;
+  if (Array.isArray(value)) {
+    for (const item of value) canonicalizeLinks(item, depth + 1);
+    return value;
+  }
+  for (const key of Object.keys(value)) {
+    const v = value[key];
+    if (typeof v === "string") {
+      if (LINK_KEYS.has(key)) value[key] = canonicalSourceUrl(v);
+    } else if (v && typeof v === "object") {
+      canonicalizeLinks(v, depth + 1);
+    }
+  }
+  return value;
+}
+
 export function _resolve(id: string, value: any) {
   const p = _inFlight.get(id);
   if (!p) return;
@@ -107,6 +129,7 @@ export function _resolve(id: string, value: any) {
   // A real browser just completed a page here, so the shared cookie jar holds
   // a fresh Cloudflare clearance: let the direct path try this host again.
   for (const u of p.job.urls.length ? p.job.urls : [p.job.url]) markCfCleared(u);
+  try { canonicalizeLinks(value); } catch {}
   p.resolve(value);
   _onChange?.();
 }

@@ -11,6 +11,8 @@
 //
 // Pure module: no react-native import, so node tests can load it.
 
+import { isAnime4upHost } from "./up4Mirror";
+
 export type TimingKind = "direct" | "webview" | "resolve" | "cf-warm";
 // "notfound" = 404/410: a normal answer for slug probes, not a source failure.
 export type TimingOutcome = "ok" | "cf" | "timeout" | "http" | "notfound" | "error" | "empty" | "cancelled" | "skipped";
@@ -33,7 +35,7 @@ export function hostLabel(url: string): string {
   try {
     const h = new URL(url).hostname.toLowerCase();
     if (h.includes("witanime")) return "witanime";
-    if (h.includes("anime4up")) return "anime4up";
+    if (isAnime4upHost(h)) return "anime4up";
     if (h.includes("vid3rb")) return "vid3rb";
     if (h.includes("anime3rb")) return "anime3rb";
     return h.replace(/^www\./, "");

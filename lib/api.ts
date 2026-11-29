@@ -69,7 +69,7 @@ import {
 } from "./scraper/direct";
 import { getAltTitles, getAniListAltTitles, getAnimeYearType, getMalId } from "./animeInfo";
 import { fuzzyScore, normFuzzy, sourceSearchQueries, wordSearchFallbacks } from "./fuzzy";
-import { identifySource, type SourceId } from "./scraper/sourceDomains";
+import { canonicalSourceUrl, identifySource, isAnime4upUrl, type SourceId } from "./scraper/sourceDomains";
 import { readCloudMetadata, writeCloudMetadata } from "./metadataCache";
 import { readCloudHome, writeCloudHome } from "./homeCloudCache";
 import { loadWitanimeHome, mergeRecentEpisodes } from "./homeSourceSelection";
@@ -774,6 +774,8 @@ export function warmAnimeDetail(animeUrl: string | null | undefined): void {
 }
 
 export async function fetchEpisodes(animeUrl: string, onUpdated?: (p: EpisodesPayload) => void, options: { forceRefresh?: boolean } = {}): Promise<EpisodesPayload> {
+  // anime4up mirror links (*.shop) from older caches/history → canonical host.
+  animeUrl = canonicalSourceUrl(animeUrl);
   // Re-clean the title AND synopsis on every return path so entries
   // cached/uploaded by an older build display cleanly too. Crucial for the
   // synopsis: older builds (and anime3rb's og:description fallback) cached SEO
@@ -786,6 +788,8 @@ export async function fetchEpisodes(animeUrl: string, onUpdated?: (p: EpisodesPa
     if (p?.data) {
       p.data.title = cleanAnimeTitle(p.data.title);
       p.data.synopsis = cleanSynopsis(p.data.synopsis);
+      // Cached/cloud payloads written before the mirror fix carry *.shop links.
+      for (const ep of p.data.episodes || []) if (ep?.href) ep.href = canonicalSourceUrl(ep.href);
     }
     return p;
   };
@@ -836,7 +840,8 @@ export async function fetchEpisodesUp4(
   title: string | null,
   options: { forceRefresh?: boolean; onUpdated?: (data: { merged: { anime4up: string } | null; episodes4up: Episode[] }) => void } = {},
 ): Promise<{ merged: { anime4up: string } | null; episodes4up: Episode[] }> {
-  const isAnime4up = /anime4up/i.test(animeUrl);
+  animeUrl = canonicalSourceUrl(animeUrl);
+  const isAnime4up = isAnime4upUrl(animeUrl);
   if (isAnime4up) {
     // anime4up is the primary; reuse the payload fetchEpisodes just scraped
     // (written to the detail cache) instead of scraping the same page a second
@@ -849,16 +854,26 @@ export async function fetchEpisodesUp4(
     return { merged: { anime4up: animeUrl }, episodes4up: d?.episodes ?? [] };
   }
 
-  // Check up4-episodes cache first
+  // Check up4-episodes cache first. Entries cached before the mirror fix hold
+  // *.shop links — canonicalize on the way out.
   const cacheKey = UP4_CACHE_PREFIX + animeUrl;
-  return swr(cacheKey, UP4_CACHE_TTL, async () => {
+  const canon = (data: { merged: { anime4up: string } | null; episodes4up: Episode[] }) => {
+    if (data?.merged?.anime4up) data.merged.anime4up = canonicalSourceUrl(data.merged.anime4up);
+    for (const ep of data?.episodes4up || []) if (ep?.href) ep.href = canonicalSourceUrl(ep.href);
+    return data;
+  };
+  return canon(await swr(cacheKey, UP4_CACHE_TTL, async () => {
     const lookupTitle = title || titleFromSlug(animeUrl);
     if (!lookupTitle) return { merged: null, episodes4up: [] };
     const crossUrl = await getCrossSourceUrl(lookupTitle, "witanime").catch(() => null);
     if (!crossUrl) return { merged: null, episodes4up: [] };
     const up4 = await scrapeEpisodesPage(crossUrl).catch(() => null);
     return { merged: { anime4up: crossUrl }, episodes4up: up4?.episodes ?? [] };
-  }, (data) => data.episodes4up.length > 0, { ...options, revalidateAfterMs: 60_000 });
+  }, (data) => data.episodes4up.length > 0, {
+    ...options,
+    revalidateAfterMs: 60_000,
+    onUpdated: options.onUpdated ? (data) => options.onUpdated!(canon(data)) : undefined,
+  }));
 }
 
 // ── Witanime anime-page recommendation widgets ──
@@ -1510,10 +1525,15 @@ type VideoServersPayload = {
 };
 
 export async function fetchVideoServers(episodeUrl: string, url4up?: string, force = false): Promise<VideoServersPayload> {
+  // anime4up's rotating *.shop mirror links → canonical host, so the source is
+  // recognized (a mirror URL used to be treated as witanime: wrong label, and
+  // a 60s WebView fallback instead of the ~1s direct parse).
+  episodeUrl = canonicalSourceUrl(episodeUrl);
+  if (url4up) url4up = canonicalSourceUrl(url4up);
   // Embed URLs on the episode page are stable for hours, so SWR-cache the
   // server LIST (the per-server video URL is still resolved live, since
   // those carry short-lived tokens). Re-opening an episode is instant.
-  const primaryIsUp4 = /anime4up/i.test(episodeUrl);
+  const primaryIsUp4 = isAnime4upUrl(episodeUrl);
   const key = `${SERVERS_CACHE_PREFIX}${episodeUrl}|${url4up || ""}`;
   // When a cross-source URL was requested, only cache COMPLETE results.
   // Caching a wit-only list (because the anime4up scrape timed out once)
@@ -1554,6 +1574,37 @@ async function scrapeUp4ServersFast(episodeUrl: string) {
   );
 }
 
+// Live progress of witanime's serial manifest walk, keyed by episode path (the
+// host rotates). fetchCompleteVideoServers subscribes so each server reaches
+// the picker as soon as it resolves; the snapshot lets a late subscriber (the
+// list request is single-flight + shared) catch up.
+type WitProgressListener = (servers: RawServer[]) => void;
+const witProgressListeners = new Map<string, Set<WitProgressListener>>();
+const witProgressSnapshot = new Map<string, RawServer[]>();
+function witProgressKey(url: string): string {
+  try { return decodeURIComponent(new URL(url).pathname).replace(/\/+$/, "").toLowerCase(); }
+  catch { return (url || "").replace(/\/+$/, "").toLowerCase(); }
+}
+function publishWitProgress(url: string, servers: RawServer[]) {
+  const key = witProgressKey(url);
+  witProgressSnapshot.set(key, servers);
+  for (const listener of witProgressListeners.get(key) || []) {
+    try { listener(servers); } catch {}
+  }
+}
+function subscribeWitProgress(url: string, listener: WitProgressListener): () => void {
+  const key = witProgressKey(url);
+  let set = witProgressListeners.get(key);
+  if (!set) { set = new Set(); witProgressListeners.set(key, set); }
+  set.add(listener);
+  const snapshot = witProgressSnapshot.get(key);
+  if (snapshot?.length) { try { listener(snapshot); } catch {} }
+  return () => {
+    set!.delete(listener);
+    if (set!.size === 0 && witProgressListeners.get(key) === set) witProgressListeners.delete(key);
+  };
+}
+
 // Resolve WitAnime's current session-bound manifest/gates directly first. The
 // direct scraper returns the underlying provider embeds, which can be resolved
 // into native media URLs; WebView remains the compatibility fallback.
@@ -1568,7 +1619,11 @@ async function scrapeWitServersFast(episodeUrl: string) {
   let directDone: Promise<unknown> = Promise.resolve();
   return hedge<R>(
     async () => {
-      const run = scrapeWitanimeEpisodePageDirect(episodeUrl, () => { progressing = true; }).catch(() => null);
+      const run = scrapeWitanimeEpisodePageDirect(
+        episodeUrl,
+        () => { progressing = true; },
+        (servers) => publishWitProgress(episodeUrl, servers),
+      ).catch(() => null).finally(() => witProgressSnapshot.delete(witProgressKey(episodeUrl)));
       directDone = run;
       const direct = await run;
       return direct ? { source: "witanime", servers: direct.servers, episodeTitle: direct.episodeTitle, animeTitle: direct.animeTitle, up4EpisodeUrl: null, direct: true } : null;
@@ -1587,28 +1642,33 @@ async function scrapeWitServersFast(episodeUrl: string) {
 }
 
 async function fetchVideoServersFresh(episodeUrl: string, url4up?: string): Promise<VideoServersPayload> {
-  const primaryIsUp4 = /anime4up/i.test(episodeUrl);
-  // If we have a url4up AND the primary isn't already anime4up, scrape both
-  // sources' servers in parallel (uses 2 WebView slots simultaneously).
-  const tasks: Promise<{ source: string; servers: any[]; episodeTitle: string; animeTitle: string; up4EpisodeUrl?: string | null; direct?: boolean } | null>[] = [];
+  // The site a URL belongs to decides BOTH the scraper and the server label.
+  // Never guess from the URL text, and never run the witanime scraper (and its
+  // WebView fallback) on another site's page: that is what labeled anime4up
+  // servers "witanime" and made them take up to a minute to appear.
+  const site = identifySource(episodeUrl);
+  type Scraped = { source: string; servers: any[]; episodeTitle: string; animeTitle: string; up4EpisodeUrl?: string | null; direct?: boolean } | null;
+  const tasks: Promise<Scraped>[] = [];
 
-  if (primaryIsUp4) {
+  if (site === "anime4up") {
     tasks.push(scrapeUp4ServersFast(episodeUrl));
-  } else {
+  } else if (site === "witanime") {
     tasks.push(scrapeWitServersFast(episodeUrl));
+    // A cross-source anime4up URL rides along in parallel.
+    if (url4up && isAnime4upUrl(url4up)) tasks.push(scrapeUp4ServersFast(url4up));
   }
-  if (url4up && !primaryIsUp4) {
-    tasks.push(scrapeUp4ServersFast(url4up));
-  }
+  // Any other host (anime3rb episodes go through their own path) → no scrape.
 
   const results = (await Promise.all(tasks)).filter((x): x is NonNullable<typeof x> => !!x);
+  // Witanime first so its metadata (titles, harvested anime4up link) wins.
+  results.sort((a, b) => (a.source === "witanime" ? 0 : 1) - (b.source === "witanime" ? 0 : 1));
   const primary = results[0];
-  const secondary = results[1];
 
   // If the witanime page embedded a direct anime4up episode link, surface it
   // so the caller can enrich anime4up servers in the BACKGROUND. We don't
   // scrape it inline — that would delay showing the primary servers.
-  const harvestedUp4 = primary && primary.source === "witanime" ? primary.up4EpisodeUrl : null;
+  const witResult = results.find((r) => r.source === "witanime");
+  const harvestedUp4 = witResult?.up4EpisodeUrl ? canonicalSourceUrl(witResult.up4EpisodeUrl) : null;
 
   const groups: (VideoServer & { source?: string })[][] = [];
   function add(arr: any[] | undefined, source: string) {
@@ -1628,13 +1688,8 @@ async function fetchVideoServersFresh(episodeUrl: string, url4up?: string): Prom
     }
     groups.push(group);
   }
-  // Witanime is primary, anime4up extras appended.
-  if (primary && primary.source === "witanime") {
-    add(primary.servers, "witanime");
-    if (secondary) add(secondary.servers, "anime4up");
-  } else if (primary && primary.source === "anime4up") {
-    add(primary.servers, "anime4up");
-  }
+  // Each result is labeled by the site that was actually scraped.
+  for (const result of results) add(result.servers, result.source);
   const merged = mergeVideoServers(groups);
 
   return {
@@ -1707,7 +1762,15 @@ async function resolveDirectServerUrl(
 
 /** Discover every applicable source concurrently and return one complete,
  * bounded list. A source failure is isolated; successful siblings survive. */
-export function fetchCompleteVideoServers(options: CompleteVideoServersOptions): Promise<VideoServersPayload> {
+export function fetchCompleteVideoServers(rawOptions: CompleteVideoServersOptions): Promise<VideoServersPayload> {
+  // History, notifications and older caches can still hold anime4up *.shop
+  // mirror links: canonicalize every input URL before any source decision.
+  const options: CompleteVideoServersOptions = {
+    ...rawOptions,
+    episodeUrl: canonicalSourceUrl(rawOptions.episodeUrl),
+    url4up: rawOptions.url4up ? canonicalSourceUrl(rawOptions.url4up) : rawOptions.url4up,
+    animeHref: rawOptions.animeHref ? canonicalSourceUrl(rawOptions.animeHref) : rawOptions.animeHref,
+  };
   const episodeUrl = normalizeServerUrl(options.episodeUrl) || options.episodeUrl;
   const key = JSON.stringify([
     episodeUrl,
@@ -1744,11 +1807,22 @@ export function fetchCompleteVideoServers(options: CompleteVideoServersOptions):
   const request = completeVideoServerRequests.run(key, async () => {
     const discoveryDeadline = Date.now() + 90_000;
     const discovered = new Map<string, (VideoServer & { source?: string })[]>();
-    const primaryIsUp4 = /anime4up/i.test(episodeUrl);
+    const primaryIsUp4 = isAnime4upUrl(episodeUrl);
     const primaryIsA3rb = /anime3rb\.com\/episode\//i.test(episodeUrl);
     const primaryPromise = primaryIsA3rb
       ? Promise.resolve(null)
       : fetchVideoServers(episodeUrl, undefined, !!options.force).catch(() => null);
+
+    // Witanime's serial manifest walk streams servers as they resolve. The
+    // handler is bound once emitEarly exists (below); until then it buffers.
+    const witUnsubs: (() => void)[] = [];
+    let pendingWitProgress: RawServer[] | null = null;
+    let onWitProgress: (servers: RawServer[]) => void = (servers) => { pendingWitProgress = servers; };
+    const watchWitProgress = (url: string) => {
+      if (identifySource(url) !== "witanime") return;
+      witUnsubs.push(subscribeWitProgress(url, (servers) => onWitProgress(servers)));
+    };
+    watchWitProgress(episodeUrl);
 
     const episodeNumber = options.episodeNumber ?? episodeNumberFromUrl(episodeUrl);
     // Cross-source discovery: an episode opened from anime4up / anime3rb carries
@@ -1770,6 +1844,7 @@ export function fetchCompleteVideoServers(options: CompleteVideoServersOptions):
         (url) => withTimeout(fetchSourceHtml(url, base + "/", "/watch/"), 35_000, null),
         (animeUrl) => { if (title) void writeCache(witAnimeKey(title), animeUrl); },
       ).catch(() => null);
+      if (href) watchWitProgress(href);
       return href ? fetchVideoServers(href, undefined, !!options.force).catch(() => null) : null;
     };
     const loadUp4 = async (title: string): Promise<VideoServersPayload | null> => {
@@ -1856,6 +1931,8 @@ export function fetchCompleteVideoServers(options: CompleteVideoServersOptions):
         },
       });
     };
+    onWitProgress = (servers) => emitEarly(servers.map((server) => ({ ...server, source: "witanime" })), null);
+    if (pendingWitProgress) onWitProgress(pendingWitProgress);
     void primaryPromise.then((result) => {
       if (result?.data.servers.length) emitEarly(result.data.servers, result);
     });
@@ -1980,6 +2057,7 @@ export function fetchCompleteVideoServers(options: CompleteVideoServersOptions):
       a3rbServers,
       mal.map((server) => ({ ...server, source: "anime4up" })),
     ]);
+    witUnsubs.forEach((unsubscribe) => unsubscribe());
     const metadata = primary || wit || up4;
     const playable = await resolveDirectServerList(
       candidates,

@@ -39,6 +39,7 @@ function load(file) {
     if (name === './continueWatching') return load('lib/continueWatching.ts');
     if (name === './historyMerge') return load('lib/historyMerge.ts');
     if (name === './storageMaintenance') return load('lib/storageMaintenance.ts');
+    if (name === './scraper/up4Mirror') return load('lib/scraper/up4Mirror.ts');
     throw Error(`unexpected import: ${name}`);
   }, exports);
   return exports;

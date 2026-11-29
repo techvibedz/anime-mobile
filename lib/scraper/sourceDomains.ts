@@ -1,4 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { canonicalSourceUrl, isAnime4upHost, isAnime4upMirrorHost, UP4_CANONICAL_ORIGIN } from "./up4Mirror";
+
+export { canonicalSourceUrl, isAnime4upHost, isAnime4upMirrorHost, UP4_CANONICAL_ORIGIN };
 
 export type SourceId = "witanime" | "anime4up" | "anime3rb";
 export type SourceFailure = "dns" | "network" | "timeout" | "ssl" | "http" | "cloudflare" | "invalid-content";
@@ -10,6 +13,12 @@ export const SOURCE_DOMAINS: Record<SourceId, readonly string[]> = {
   // the homepage, so it must never be fetched or pinned as a healthy host.
   anime3rb: ["anime3rb.com"],
 };
+
+/** True for any anime4up URL — canonical host, legacy hosts, or the rotating
+ * *.shop mirror. Never test URLs with /anime4up/i: mirror links fail it. */
+export function isAnime4upUrl(rawUrl: string | null | undefined): boolean {
+  return !!rawUrl && identifySource(rawUrl) === "anime4up";
+}
 
 const PREFERENCE_MS = 30 * 60 * 1000;
 const preferenceKey = (source: SourceId) => `@source_host_${source}_v1`;
@@ -25,6 +34,8 @@ export function identifySource(rawUrl: string): SourceId | null {
     // it is deliberately absent from SOURCE_DOMAINS). Recognize it as anime3rb
     // so candidates rewrite it to the real host instead of fetching www.
     if (/(^|\.)anime3rb\.com$/i.test(host)) return "anime3rb";
+    // Any anime4up.* host (old saved TLDs) or the rotating *.shop mirror.
+    if (isAnime4upHost(host)) return "anime4up";
     return (Object.keys(SOURCE_DOMAINS) as SourceId[]).find((source) =>
       SOURCE_DOMAINS[source].includes(host),
     ) ?? null;

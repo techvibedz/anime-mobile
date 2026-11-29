@@ -6,7 +6,7 @@ const ts = require("typescript");
 
 function load(file, imports = {}, globals = {}, append = "") {
   const context = { exports: {}, URL, AbortController, setTimeout, clearTimeout, ...globals,
-    require(name) { assert.ok(name in imports, `unmocked import ${name}`); return imports[name]; } };
+    require(name) { if (/up4Mirror$/.test(name) && !(name in imports)) return load('lib/scraper/up4Mirror.ts'); assert.ok(name in imports, `unmocked import ${name}`); return imports[name]; } };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(file, "utf8") + append, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
   }).outputText, context);

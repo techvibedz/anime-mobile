@@ -50,6 +50,9 @@ import {
   extractVoe,
   extractGoogleDrive,
   extractPackedEmbed,
+  isWitRateLimited,
+  extractMixdrop,
+  extractXfsEmbed,
   isKnownDeadEmbed,
   probeEmbedDead,
   fetchAnime4upMalPlayer,
@@ -131,7 +134,7 @@ const RECENT_CACHE_TTL = 10 * 60 * 1000; // 10 min — new episodes land often
 // "witanime.site/" target (a 404 gate parsed as a server) and miss mirrors.
 // v10: witanime's "google" server (Drive) used to be cached as an unresolved
 // generic gate/embed; it now classifies as gdrive and plays natively.
-const SERVERS_CACHE_PREFIX = "@servers_v10:";
+const SERVERS_CACHE_PREFIX = "@servers_v11:"; // v11: megamax /e/+/iframe/ deduped, new native mirrors
 // Resolved Witanime ANIME pages per source title (see fetchCompleteVideoServers).
 // Remembers what a free-text search resolved to so later episodes of the same
 // anime skip the site's rate-limited /search and only fetch the anime page.
@@ -1556,14 +1559,27 @@ async function scrapeUp4ServersFast(episodeUrl: string) {
 // into native media URLs; WebView remains the compatibility fallback.
 async function scrapeWitServersFast(episodeUrl: string) {
   type R = { source: string; servers: any[]; episodeTitle: string; animeTitle: string; up4EpisodeUrl: string | null; direct?: boolean };
+  // Once the direct path has the page it walks the manifest one entry at a
+  // time (WitAnime 429s bursts); starting the WebView alongside it doubled the
+  // request rate and CAUSED the 429s. A progressing direct path is awaited;
+  // the WebView runs only if it fails — and never into a known 429 window
+  // (same IP: it would just sit on the error page for its 30s timeout).
+  let progressing = false;
+  let directDone: Promise<unknown> = Promise.resolve();
   return hedge<R>(
     async () => {
-      const direct = await scrapeWitanimeEpisodePageDirect(episodeUrl).catch(() => null);
+      const run = scrapeWitanimeEpisodePageDirect(episodeUrl, () => { progressing = true; }).catch(() => null);
+      directDone = run;
+      const direct = await run;
       return direct ? { source: "witanime", servers: direct.servers, episodeTitle: direct.episodeTitle, animeTitle: direct.animeTitle, up4EpisodeUrl: null, direct: true } : null;
     },
-    (signal) => scrapeVideoServers(episodeUrl, signal)
-      .then((r) => ({ source: "witanime", servers: r.servers, episodeTitle: r.episodeTitle, animeTitle: r.animeTitle, up4EpisodeUrl: r.up4EpisodeUrl ?? null }))
-      .catch(() => null),
+    async (signal) => {
+      if (progressing) await directDone;
+      if (signal.aborted || isWitRateLimited()) return null;
+      return scrapeVideoServers(episodeUrl, signal)
+        .then((r) => ({ source: "witanime", servers: r.servers, episodeTitle: r.episodeTitle, animeTitle: r.animeTitle, up4EpisodeUrl: r.up4EpisodeUrl ?? null }))
+        .catch(() => null);
+    },
     // The witanime direct path resolves session-bound stream gates first, so
     // it legitimately takes longer than anime4up's single GET.
     { delayMs: DIRECT_HEDGE_MS + 3000 },
@@ -2411,12 +2427,25 @@ async function resolveVideoFresh(iframeUrl: string, provider: string, priority: 
     const resolved = success(r);
     if (resolved) return resolved;
   }
+  // mixdrop (signed progressive MP4) and the XFileSharing hosts (uqload,
+  // savefiles: POST /dl → jwplayer HLS) resolve from static responses — they
+  // used to burn the 40s WebView scrape and usually fail.
+  if (provider === "mixdrop") {
+    const r = await extractMixdrop(iframeUrl).catch(() => null);
+    const resolved = success(r);
+    if (resolved) return resolved;
+  }
+  if (provider === "uqload") {
+    const r = await extractXfsEmbed(iframeUrl).catch(() => null);
+    const resolved = success(r);
+    if (resolved) return resolved;
+  }
   if (policy.resolution === "direct") return { success: false, error: `Could not extract ${provider} video URL` };
   // A deleted upload must fail in a second, not after the 40s WebView scrape —
   // that wait was most of the "server stuck loading" reports in device logs.
   // Providers with a direct extractor already fetched the page above (and
   // recorded a dead one); only the WebView-only ones need the extra probe.
-  const fetchedAbove = ["mp4upload", "streamwish", "videas", "videa", "vk", "share4max", "doodstream", "voe", "luluvdo", "streamruby", "gdrive"].includes(provider);
+  const fetchedAbove = ["mp4upload", "streamwish", "videas", "videa", "vk", "share4max", "doodstream", "voe", "luluvdo", "streamruby", "gdrive", "mixdrop", "uqload"].includes(provider);
   if (isKnownDeadEmbed(iframeUrl) || (!fetchedAbove && await probeEmbedDead(iframeUrl).catch(() => false))) {
     return { success: false, error: "dead-embed" };
   }

@@ -7,8 +7,8 @@
 
 import assert from "node:assert";
 import { extractVkUrl, isDeadEmbedPage, decodeVoeBlob, anime4upMalPageMatches, tm_isMovie } from './direct';
-import { mergeVideoServers, episodeNumberFromUrl, qualityScore } from '../videoProviders';
-import { buildVideaXmlRequest, extractFromPacked, extractMp4uploadUrl, extractVideaXmlUrl, extractVideasUrl, isMp4uploadMediaUrl, looksLikeCfChallenge, parseA3rbGenres, parseA3rbSynopsis, parseAnime4upEpisodeTitles, parseAnime4upRecentHtml, parseAnime4upStreamUrl, parseAnime4upSubtitles, parseUp4Episodes, parseUp4Servers, parseUp4HashedEntries, parseUp4EpisodeId, parseUp4LiveOrigin, anime4upSeasonUrls, up4QualityTag, parseWitAnimeSections, pickHighestHlsVariant, pickMediaUrl } from "./direct";
+import { mergeVideoServers, episodeNumberFromUrl, qualityScore, classifyProvider, hasNativeExtractor } from '../videoProviders';
+import { buildVideaXmlRequest, extractFromPacked, extractMp4uploadUrl, extractVideaXmlUrl, extractVideasUrl, isMp4uploadMediaUrl, looksLikeCfChallenge, parseA3rbGenres, parseA3rbSynopsis, parseAnime4upEpisodeTitles, parseAnime4upRecentHtml, parseAnime4upStreamUrl, parseAnime4upSubtitles, parseUp4Episodes, parseUp4Servers, parseUp4HashedEntries, parseUp4EpisodeId, parseUp4LiveOrigin, anime4upSeasonUrls, up4QualityTag, parseWitAnimeSections, pickHighestHlsVariant, pickMediaUrl, extractMixdropUrl } from "./direct";
 
 let passed = 0, failed = 0;
 function test(name: string, fn: () => void) {
@@ -447,6 +447,37 @@ test("anime4up season archive URLs follow the anime calendar", () => {
   assert.deepEqual(dec(new Date(2026, 10, 29)), ["خريف-2026/", "صيف-2026/"]);
   assert.deepEqual(dec(new Date(2027, 0, 5)), ["شتاء-2027/", "خريف-2026/"]);
   assert.deepEqual(dec(new Date(2026, 3, 1)), ["ربيع-2026/", "شتاء-2026/"]);
+});
+
+test("HLS master with a separate AUDIO rendition is kept (anime4up3 no-sound)", () => {
+  const master = [
+    "#EXTM3U",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="jpn",NAME="Native",DEFAULT=YES,AUTOSELECT=YES,URI="https://cdn4.example.com/?token=aud"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=5184000,RESOLUTION=1920x1080,AUDIO="audio",CODECS="avc1.64001f,mp4a.40.2"',
+    "https://cdn4.example.com/?token=vid1080",
+  ].join("\n");
+  // Picking the video variant alone would play silently.
+  assert.equal(pickHighestHlsVariant(master, "https://cdn4.example.com/?token=m"), null);
+});
+
+test("mixdrop packed player yields its protocol-relative signed MP4", () => {
+  const html = pack('MDCore.ref="x";MDCore.wurl="//s1.mxcontent.net/v2/abc123.mp4?s=sig&e=1795988338";MDCore.poster="//s1.mxcontent.net/thumbs/abc123.jpg"');
+  assert.equal(extractMixdropUrl(html), "https://s1.mxcontent.net/v2/abc123.mp4?s=sig&e=1795988338");
+  assert.equal(extractMixdropUrl('<script>MDCore.wurl=" ";</script>'), null);
+});
+
+test("new hosts classify; only providers with a native extractor count as native", () => {
+  assert.equal(classifyProvider("https://mxdrop.click/e/4dd8x"), "mixdrop");
+  assert.equal(classifyProvider("https://savefiles.com/e/4kogb"), "uqload");
+  assert.ok(hasNativeExtractor("vk") && hasNativeExtractor("mixdrop") && hasNativeExtractor("uqload"));
+  assert.ok(!hasNativeExtractor("vikingfile") && !hasNativeExtractor("generic") && !hasNativeExtractor("okru"));
+});
+
+test("megamax /e/ and /iframe/ links collapse to one canonical server", () => {
+  const html = '<ul id="episode-servers"><li data-watch="https://megamax.me/e/AbC123"><a>megamax 2</a></li><li data-watch="https://megamax.me/iframe/AbC123"><a>megamax</a></li></ul>';
+  const servers = parseUp4Servers(html);
+  assert.equal(servers.length, 1);
+  assert.equal(servers[0].iframeUrl, "https://megamax.me/iframe/AbC123");
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

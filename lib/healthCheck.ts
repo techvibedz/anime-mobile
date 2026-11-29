@@ -23,7 +23,7 @@ import {
 } from "./scraper/direct";
 import { scrapeWitanimeHome, scrapeVideoServers, type RawServer } from "./scraper";
 import { resolveVideo } from "./api";
-import { probeMediaUrl, videoPlaybackHeaders } from "./videoProviders";
+import { probeMediaUrl, videoPlaybackHeaders, VIDEO_USER_AGENT } from "./videoProviders";
 import { MANGA_SOURCES } from "./manga/api";
 import { chapterImageReferer, probePageAlive } from "./manga/readable";
 import type { MangaSourceId } from "./manga/types";
@@ -37,8 +37,18 @@ import {
 export * from "./healthCheckCore";
 
 const STEP_TIMEOUT_MS = 30_000;
-const PAGE_SLOW_MS = 6_000;
-const VIDEO_SLOW_MS = 10_000;
+// "Slow" thresholds are deliberately generous: a step only counts as slow when
+// a user would clearly feel it, not on ordinary network jitter (a tight 6s cut
+// made the same check flip between healthy and slow from run to run).
+const PAGE_SLOW_MS = 25_000;
+const VIDEO_SLOW_MS = 25_000;
+/** Direct video extraction is normally 0.1–9s; a stall past this is cut and
+ * retried once (vid3rb's edge occasionally hangs a single request). */
+const VIDEO_DIRECT_TIMEOUT_MS = 12_000;
+const RETRY_DELAY_MS = 1_500;
+/** A failure this fast is worth one retry (blip / rate-limit / reset); a step
+ * that already burned its whole timeout is not retried (bounds run time). */
+const RETRY_IF_FAILED_WITHIN_MS = 15_000;
 const CACHE_KEY = "@admin_health_v1";
 
 /* ── step runner ───────────────────────────────────────────────────────── */
@@ -50,30 +60,54 @@ function withTimeout<T>(p: Promise<T>, ms = STEP_TIMEOUT_MS): Promise<T> {
   });
 }
 
-/** Run one step. `check` returns a detail string on success or null/false on
- * failure; throwing also counts as failure. */
+type Attempt<T> = { value: NonNullable<T>; detail: string; ms: number } | { error: string; ms: number };
+
+async function attempt<T>(
+  run: () => Promise<T>,
+  ok: (value: NonNullable<T>) => string | null,
+  timeoutMs?: number,
+): Promise<Attempt<T>> {
+  const t0 = Date.now();
+  try {
+    const value = await withTimeout(run(), timeoutMs);
+    const ms = Date.now() - t0;
+    const detail = value == null ? null : ok(value as NonNullable<T>);
+    if (value == null || detail == null) return { error: "لا توجد نتائج", ms };
+    return { value: value as NonNullable<T>, detail, ms };
+  } catch (e: any) {
+    return { error: String(e?.message ?? e).slice(0, 140), ms: Date.now() - t0 };
+  }
+}
+
+/** Run one step. `ok` returns a detail string on success or null on failure;
+ * throwing also counts as failure. A quick failure is retried once, so a
+ * single network blip doesn't mark a working source broken for the run. */
 async function step<T>(
   steps: HealthStep[],
   label: string,
   run: () => Promise<T>,
   ok: (value: NonNullable<T>) => string | null,
-  opts: { critical?: boolean; slowMs?: number; timeoutMs?: number } = {},
+  opts: { critical?: boolean; slowMs?: number; timeoutMs?: number; retry?: boolean; retryWithinMs?: number } = {},
 ): Promise<NonNullable<T> | null> {
-  const t0 = Date.now();
-  try {
-    const value = await withTimeout(run(), opts.timeoutMs);
-    const ms = Date.now() - t0;
-    const detail = value == null ? null : ok(value as NonNullable<T>);
-    if (value == null || detail == null) {
-      steps.push({ label, status: "fail", ms, detail: "لا توجد نتائج", critical: opts.critical });
-      return null;
-    }
-    steps.push({ label, status: stepStatusFor(ms, opts.slowMs ?? PAGE_SLOW_MS), ms, detail, critical: opts.critical });
-    return value;
-  } catch (e: any) {
-    steps.push({ label, status: "fail", ms: Date.now() - t0, detail: String(e?.message ?? e).slice(0, 140), critical: opts.critical });
+  let a = await attempt(run, ok, opts.timeoutMs);
+  let retried = false;
+  if ("error" in a && opts.retry !== false && a.ms < (opts.retryWithinMs ?? RETRY_IF_FAILED_WITHIN_MS)) {
+    await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
+    retried = true;
+    a = await attempt(run, ok, opts.timeoutMs);
+  }
+  if ("error" in a) {
+    steps.push({ label, status: "fail", ms: a.ms, detail: retried ? `${a.error} (فشل مرتين)` : a.error, critical: opts.critical });
     return null;
   }
+  steps.push({
+    label,
+    status: stepStatusFor(a.ms, opts.slowMs ?? PAGE_SLOW_MS),
+    ms: a.ms,
+    detail: retried ? `${a.detail} · نجح في المحاولة الثانية` : a.detail,
+    critical: opts.critical,
+  });
+  return a.value;
 }
 
 function skip(steps: HealthStep[], label: string, why: string) {
@@ -93,9 +127,29 @@ function finish(id: string, group: HealthGroupId, title: string, icon: string, s
 /* ── shared context: servers found by the anime checks feed the video-host checks ── */
 
 type FoundServer = RawServer & { source: string };
+
+/** The app has ONE hidden WebView. Two video checks needing it at once made
+ * the second wait behind the first and time out (a working host reported as
+ * broken, depending on what it happened to be queued behind). */
+let webviewChain: Promise<unknown> = Promise.resolve();
+function withWebViewTurn<T>(fn: () => Promise<T>): Promise<T> {
+  const turn = webviewChain.then(fn, fn);
+  webviewChain = turn.catch(() => {});
+  return turn;
+}
 interface Ctx { servers: FoundServer[] }
 
 /* ── anime sources ─────────────────────────────────────────────────────── */
+
+/** One cheap GET: is this page answering 429 right now? */
+async function isRateLimited(url: string): Promise<boolean> {
+  try {
+    const r = await timedFetch(url, { headers: { Accept: "text/html", "User-Agent": VIDEO_USER_AGENT } }, 8_000);
+    return r.status === 429;
+  } catch {
+    return false;
+  }
+}
 
 async function checkWitanime(ctx: Ctx): Promise<HealthResult> {
   const t0 = Date.now(), steps: HealthStep[] = [];
@@ -108,8 +162,20 @@ async function checkWitanime(ctx: Ctx): Promise<HealthResult> {
   const ep = home?.episodes?.[0]?.href as string | undefined;
   if (!ep) skip(steps, "سيرفرات الحلقة", "لا توجد حلقة للفحص");
   else {
-    let got: any = await step(steps, "سيرفرات الحلقة", () => scrapeWitanimeEpisodePageDirect(ep), (r) => r.servers.length ? `${r.servers.length} سيرفر` : null);
-    if (!got) got = await step(steps, "السيرفرات (المتصفح الاحتياطي)", () => scrapeVideoServers(ep), (r: any) => r?.servers?.length ? `${r.servers.length} سيرفر عبر المتصفح المخفي` : null, { critical: true, slowMs: 20_000 });
+    let got: any = await step(steps, "سيرفرات الحلقة", () => scrapeWitanimeEpisodePageDirect(ep), (r) => r.servers.length ? `${r.servers.length} سيرفر` : null, { retry: false });
+    if (!got) {
+      const limited = await isRateLimited(ep);
+      if (limited) {
+        // Temporarily throttled, not broken: the WebView would hit the same
+        // 429, and every extra request keeps the block going.
+        steps[steps.length - 1] = {
+          ...steps[steps.length - 1], status: "slow", critical: false,
+          detail: "WitAnime يحدّ الطلبات مؤقتًا (429) لهذه الشبكة — غالبًا بسبب الفحوصات المتكررة. أعد الفحص بعد دقائق.",
+        };
+      } else {
+        got = await withWebViewTurn(() => step(steps, "السيرفرات (المتصفح الاحتياطي)", () => scrapeVideoServers(ep), (r: any) => r?.servers?.length ? `${r.servers.length} سيرفر عبر المتصفح المخفي` : null, { critical: true, slowMs: 60_000, timeoutMs: 60_000, retry: false }));
+      }
+    }
     for (const s of got?.servers ?? []) ctx.servers.push({ ...s, source: "witanime" });
   }
   return finish("witanime", "anime", "WitAnime", "tv-outline", steps, t0);
@@ -155,18 +221,36 @@ const PROVIDER_LABEL: Record<string, string> = {
   hgcloud: "HGCloud", dailymotion: "Dailymotion", luluvdo: "LuluStream",
 };
 
-/** One sample per provider (first found), skipping unplayable/generic ones. */
-export function pickHostSamples(servers: readonly FoundServer[], max = 10): FoundServer[] {
-  const seen = new Set<string>();
-  const out: FoundServer[] = [];
-  for (const s of servers) {
-    const p = (s.provider || "generic").toLowerCase();
-    if (p === "generic" || seen.has(p)) continue;
-    seen.add(p);
-    out.push(s);
-    if (out.length >= max) break;
-  }
-  return out;
+/** The hosts the panel always reports on, in display order. A FIXED list (it
+ * used to be "first 10 providers found", which depended on which anime check
+ * happened to finish first — so each run tested a different set of hosts). */
+export const VIDEO_HOSTS = [
+  "anime4upcdn", "vid3rb", "mp4upload", "share4max", "doodstream", "mega",
+  "vk", "uqload", "vikingfile", "videa", "voe", "streamwish", "gdrive",
+] as const;
+
+/** Sources in a fixed preference order, so the same kind of sample is picked
+ * every run regardless of which check finished first. */
+const SOURCE_ORDER = ["anime4up", "anime3rb", "witanime"];
+
+/** One sample per catalogue host, chosen deterministically; null = the host
+ * didn't appear in this run's episodes (reported as "not tested", not scored). */
+export function pickHostSamples(servers: readonly FoundServer[]): { provider: string; sample: FoundServer | null }[] {
+  const rank = (src: string) => { const i = SOURCE_ORDER.indexOf(src); return i < 0 ? 99 : i; };
+  const ranked = [...servers].sort((a, b) => rank(a.source) - rank(b.source));
+  return VIDEO_HOSTS.map((provider) => ({
+    provider,
+    sample: ranked.find((s) => (s.provider || "").toLowerCase() === provider) ?? null,
+  }));
+}
+
+function untestedHost(provider: string): HealthResult {
+  return {
+    id: `video:${provider}`, group: "video", title: PROVIDER_LABEL[provider] ?? provider,
+    icon: "videocam-outline", status: "skipped", ms: 0, checkedAt: Date.now(),
+    summary: "لم يظهر في الحلقات المفحوصة — غير محسوب",
+    steps: [{ label: "العينة", status: "skipped", detail: "لا يوجد سيرفر من هذا النوع في حلقات هذا الفحص" }],
+  };
 }
 
 async function checkVideoHost(sample: FoundServer): Promise<HealthResult> {
@@ -182,7 +266,7 @@ async function checkVideoHost(sample: FoundServer): Promise<HealthResult> {
       return r;
     },
     (r) => r.success && r.data?.videoUrl ? `${r.data.type.toUpperCase()} · ${hostOf(r.data.videoUrl)}` : null,
-    { slowMs: VIDEO_SLOW_MS },
+    { slowMs: VIDEO_SLOW_MS, timeoutMs: VIDEO_DIRECT_TIMEOUT_MS },
   );
   if (!resolved?.success) {
     if (directError === "dead-embed") {
@@ -191,13 +275,16 @@ async function checkVideoHost(sample: FoundServer): Promise<HealthResult> {
       // What happens when a user taps the server: foreground resolution, which
       // may borrow the hidden WebView. Working only here = slow, not broken.
       if (directError === "needs-webview") steps[steps.length - 1] = { ...steps[steps.length - 1], detail: "يحتاج المتصفح المخفي" };
-      resolved = await step(
+      // The whole step runs INSIDE the WebView turn, so its timer and timeout
+      // measure only this host — not time spent queued behind another host.
+      resolved = await withWebViewTurn(() => step(
         steps, "عبر المتصفح المخفي",
         () => resolveVideo(sample.iframeUrl, provider, { priority: true, fresh: true }),
         (r) => r.success && r.data?.videoUrl ? `${r.data.type.toUpperCase()} · ${hostOf(r.data.videoUrl)}` : null,
-        // The player's own WebView extraction allows 40s; don't fail it sooner.
-        { critical: true, slowMs: VIDEO_SLOW_MS, timeoutMs: 45_000 },
-      );
+        // Same 40s budget the player gives the WebView: over it, a user would
+        // have failed too. Not graded by time — needing this path already = "slow".
+        { critical: true, slowMs: 40_000, timeoutMs: 40_000, retryWithinMs: 39_000 },
+      ));
     }
   }
   const url = resolved?.data?.videoUrl;
@@ -385,8 +472,10 @@ async function pool<T>(tasks: (() => Promise<T>)[], limit: number, onEach: (v: T
   }));
 }
 
-/** Planned check count before video hosts are known (for the progress bar). */
-export const BASE_CHECK_COUNT = 3 + 4 + 4;
+/** Every run plans exactly this many live checks (anime 3 + services 4 +
+ * manga 4 + the fixed video-host catalogue), so the progress bar and the
+ * score's denominator never depend on what a run happened to find. */
+export const BASE_CHECK_COUNT = 3 + 4 + 4 + VIDEO_HOSTS.length;
 
 /**
  * Run every check. `onResult` fires as each finishes so the panel fills in
@@ -401,19 +490,24 @@ export async function runHealthChecks(handlers: {
   const push = (r: HealthResult) => { results.push(r); handlers.onResult?.(r); };
   const ctx: Ctx = { servers: [] };
 
-  const anime = pool([() => checkWitanime(ctx), () => checkAnime4up(ctx), () => checkAnime3rb(ctx)], 3, push);
-  const others = pool<HealthResult>([
-    () => checkSupabase(), () => checkAniList(), () => checkJikan(), () => checkExpoUpdates(),
-    ...(Object.keys(MANGA_SOURCES) as MangaSourceId[]).map((id) => () => checkManga(id)),
-  ], 3, push);
+  handlers.onPlan?.(BASE_CHECK_COUNT);
   const signals = fetchUserSignals().then((rows) => rows.forEach(push));
 
-  await anime;
-  const samples = pickHostSamples(ctx.servers);
-  handlers.onPlan?.(BASE_CHECK_COUNT + samples.length);
-  // Video hosts last: they reuse the servers the anime checks just found.
-  await pool(samples.map((s) => () => checkVideoHost(s)), 2, push);
-  await Promise.all([others, signals]);
+  // Phases, not one big burst: everything used to run at once (up to 8
+  // checks sharing the network and the ONE hidden WebView), so timings — and
+  // with them healthy/slow — depended on what else was running that moment.
+  // Phase 1: anime sources + backend services (plain HTTP, light).
+  await pool<HealthResult>([
+    () => checkAnime4up(ctx), () => checkAnime3rb(ctx), () => checkWitanime(ctx),
+    () => checkSupabase(), () => checkAniList(), () => checkJikan(), () => checkExpoUpdates(),
+  ], 3, push);
+  // Phase 2: video hosts, from the servers phase 1 found (WebView-heavy).
+  const plan = pickHostSamples(ctx.servers);
+  plan.filter((p) => !p.sample).forEach((p) => push(untestedHost(p.provider)));
+  await pool(plan.filter((p) => p.sample).map((p) => () => checkVideoHost(p.sample!)), 2, push);
+  // Phase 3: manga sources (mangalik leans on the WebView too).
+  await pool((Object.keys(MANGA_SOURCES) as MangaSourceId[]).map((id) => () => checkManga(id)), 2, push);
+  await signals;
 
   const run = { results, startedAt, finishedAt: Date.now() };
   AsyncStorage.setItem(CACHE_KEY, JSON.stringify(run)).catch(() => {});

@@ -45,6 +45,12 @@ test("totals + score + overall", () => {
   assert.equal(healthTotals([]).overall, "skipped");
 });
 
+test("24h user signals are shown but never move the live score", () => {
+  const live = [{ status: "ok", group: "anime" }, { status: "degraded", group: "video" }] as HealthResult[];
+  const withUsers = [...live, { status: "down", group: "users" }, { status: "down", group: "users" }] as HealthResult[];
+  assert.deepEqual(healthTotals(withUsers), healthTotals(live));
+});
+
 test("crowd + log thresholds", () => {
   assert.equal(crowdStatus(2, 1), "skipped");
   assert.equal(crowdStatus(9, 1), "ok");

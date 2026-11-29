@@ -36,7 +36,7 @@ const GROUPS: { id: HealthGroupId; title: string; hint: string; icon: keyof type
   { id: "video", title: "سيرفرات الفيديو", hint: "استخراج الرابط وتشغيل البث فعليًا", icon: "videocam-outline" },
   { id: "manga", title: "مصادر المانجا", hint: "الرئيسية · البحث · الفصول · الصور", icon: "book-outline" },
   { id: "services", title: "الخدمات", hint: "الحسابات · البيانات · التحديثات", icon: "server-outline" },
-  { id: "users", title: "تجربة المستخدمين", hint: "آخر 24 ساعة من أجهزة المستخدمين", icon: "people-outline" },
+  { id: "users", title: "تجربة المستخدمين", hint: "آخر 24 ساعة · للاطلاع فقط، لا تُحسب في النتيجة", icon: "people-outline" },
 ];
 
 const HEADLINE: Record<HealthStatus, string> = {
@@ -69,7 +69,12 @@ export default function HealthScreen() {
   const [filter, setFilter] = useState<Filter>("all");
   const [open, setOpen] = useState<string | null>(null);
   const [, setTick] = useState(0);
+  // Score of the previous COMPLETED run, shown next to the new one so the
+  // admin can see whether things actually changed.
+  const [previous, setPrevious] = useState<number | null>(null);
   const runningRef = useRef(false);
+  const resultsRef = useRef<HealthResult[]>([]);
+  resultsRef.current = results;
 
   useEffect(() => {
     if (ready && !admin) router.replace("/(tabs)");
@@ -78,6 +83,8 @@ export default function HealthScreen() {
   const run = useCallback(async () => {
     if (runningRef.current) return;
     runningRef.current = true;
+    const before = healthTotals(resultsRef.current);
+    setPrevious(before.total ? before.score : null);
     setRunning(true);
     setResults([]);
     setOpen(null);
@@ -142,6 +149,7 @@ export default function HealthScreen() {
         <Hero
           status={running && !results.length ? "skipped" : totals.overall}
           score={totals.score}
+          previous={previous}
           totals={totals}
           running={running}
           progress={progress}
@@ -182,7 +190,7 @@ export default function HealthScreen() {
             <View key={g.id} style={st.group}>
               <GroupHeader group={g} rows={rows} />
               {rows.map((r) => <CheckCard key={r.id} result={r} open={open === r.id} onToggle={toggle} />)}
-              {pending ? <PendingCard label={g.id === "video" ? "ينتظر نتائج مصادر الأنمي…" : "جارٍ الفحص…"} /> : null}
+              {pending ? <PendingCard label={g.id === "video" ? "ينتظر نتائج مصادر الأنمي…" : g.id === "manga" ? "بالدور بعد سيرفرات الفيديو…" : "جارٍ الفحص…"} /> : null}
             </View>
           );
         })}
@@ -208,9 +216,10 @@ export default function HealthScreen() {
 
 /* ── hero ──────────────────────────────────────────────────────────────── */
 
-function Hero({ status, score, totals, running, progress, checked, planned, lastRunAt, reduced, onRun }: {
+function Hero({ status, score, previous, totals, running, progress, checked, planned, lastRunAt, reduced, onRun }: {
   status: HealthStatus;
   score: number;
+  previous: number | null;
   totals: ReturnType<typeof healthTotals>;
   running: boolean;
   progress: number;
@@ -241,8 +250,9 @@ function Hero({ status, score, totals, running, progress, checked, planned, last
   const total = Math.max(totals.total, 1);
   const headline = running ? (totals.total ? "جارٍ الفحص…" : "جارٍ تشغيل الفحوصات…") : HEADLINE[status];
   const sub = running
-    ? `${checked} من ${planned} فحص`
+    ? `${checked} من ${planned} فحص · تظهر النتيجة عند الانتهاء`
     : lastRunAt ? `آخر فحص ${agoLabel(lastRunAt)} · ${totals.total} فحص` : "لم يتم تشغيل أي فحص";
+  const delta = !running && previous != null && totals.total ? score - previous : null;
 
   return (
     <View style={[st.hero, { borderColor: tone.color + "55" }]}>
@@ -253,6 +263,19 @@ function Hero({ status, score, totals, running, progress, checked, planned, last
           <Text style={[st.heroEyebrow, { color: tone.color }]}>حالة التطبيق</Text>
           <Text style={st.heroTitle}>{headline}</Text>
           <Text style={st.heroSub}>{sub}</Text>
+          {delta != null ? (
+            <View style={st.deltaRow}>
+              <Text style={st.deltaText}>
+                {delta === 0 ? "نفس نتيجة الفحص السابق" : `الفحص السابق ${previous}`}
+              </Text>
+              {delta !== 0 ? (
+                <View style={[st.deltaPill, { backgroundColor: (delta > 0 ? TONE.ok : TONE.down).soft }]}>
+                  <Text style={[st.deltaPillText, { color: (delta > 0 ? TONE.ok : TONE.down).color }]}>{delta > 0 ? `+${delta}` : `${delta}`}</Text>
+                  <Ionicons name={delta > 0 ? "arrow-up" : "arrow-down"} size={11} color={(delta > 0 ? TONE.ok : TONE.down).color} />
+                </View>
+              ) : <Ionicons name="checkmark" size={13} color={C.textMuted} />}
+            </View>
+          ) : null}
         </View>
         <View style={st.orbWrap}>
           {running && !reduced ? (
@@ -264,8 +287,13 @@ function Hero({ status, score, totals, running, progress, checked, planned, last
           ) : null}
           <View pointerEvents="none" style={[st.orbHalo, { borderColor: tone.color + "26" }]} />
           <View style={[st.orb, { borderColor: tone.color, backgroundColor: tone.soft }]}>
-            {running && !totals.total ? (
-              <ActivityIndicator color={tone.color} />
+            {running ? (
+              checked ? (
+                <>
+                  <Text style={[st.orbScore, st.orbProgress]}>{Math.round(progress * 100)}</Text>
+                  <Text style={st.orbUnit}>٪ تقدّم</Text>
+                </>
+              ) : <ActivityIndicator color={C.accent} />
             ) : (
               <>
                 <Text style={[st.orbScore, { color: tone.color }]}>{totals.total ? score : "—"}</Text>
@@ -457,6 +485,11 @@ const st = StyleSheet.create({
   // polygon through the translucent fill).
   orbHalo: { position: "absolute", width: 92, height: 92, borderRadius: 46, borderWidth: 4 },
   orbScore: { fontFamily: "Outfit_800ExtraBold", fontSize: 30, lineHeight: 34 },
+  orbProgress: { color: C.accent, fontSize: 26 },
+  deltaRow: { ...ROW, gap: 6, marginTop: 6 },
+  deltaText: { color: C.textMuted, fontFamily: "Cairo_600SemiBold", fontSize: 11, lineHeight: 18 },
+  deltaPill: { ...ROW, gap: 3, paddingHorizontal: 7, paddingVertical: 1, borderRadius: R.pill },
+  deltaPillText: { fontFamily: "Outfit_700Bold", fontSize: 11, lineHeight: 16 },
   orbUnit: { color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 10, lineHeight: 16 },
 
   segBar: { ...ROW, height: 8, marginTop: 18, gap: 3 },

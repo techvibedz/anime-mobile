@@ -3,26 +3,28 @@
 // Engaged ONLY after a confirmed ban: cfGate.markCfHardBlocked fires solely
 // from the WebView path, i.e. a real browser was refused (a raw-GET block alone
 // never counts — the WebView often still passes). Users who can reach the site
-// never see a prompt, a VPN icon, or any added latency.
+// never see a VPN icon or any added latency.
+//
+// Fully automatic — there is no in-app prompt. The only user-visible step is
+// Android's own one-time VPN consent dialog, which the OS requires before any
+// app may open a VPN; after that it starts and stops silently.
 //
 // When engaged it brings up a Cloudflare WARP WireGuard tunnel that is split on
 // two axes: only this app's traffic enters it, and of that only the anime3rb /
 // vid3rb IPs are routed. Everything else (witanime, anime4up, video CDNs,
 // Supabase…) keeps the normal network.
 //
-// Modes (persisted): "ask" (default — prompt on the first confirmed ban),
-// "on" (user allowed — start silently whenever banned), "off" (never).
+// Modes (persisted): "on" (default) or "off" (user disabled it in Settings).
 
 import { clearCfHardBlock, markCfCleared, onCfHardBlock } from "../scraper/cfGate";
 import { isUsableWarpConfig, registerWarp, type WarpConfig, type WarpKeyPair } from "./warp";
 
 export const BYPASS_HOSTS = ["anime3rb.com", "video.vid3rb.com", "images.anime3rb.com"] as const;
 
-export type BypassMode = "ask" | "on" | "off";
+export type BypassMode = "on" | "off";
 export type BypassState = "unsupported" | "idle" | "starting" | "on" | "failed";
 export type BypassFailure = "register" | "dns" | "consent-denied" | "no-handshake" | "warp-blocked" | "error";
-export type BypassEvent = { type: "prompt" } | { type: "state"; state: BypassState; reason?: BypassFailure };
-export type PromptChoice = "allow" | "later" | "never";
+export type BypassEvent = { type: "state"; state: BypassState; reason?: BypassFailure };
 
 type TunnelStats = { rxBytes: number; txBytes: number; lastHandshakeMs: number };
 export type BypassNative = {
@@ -53,7 +55,8 @@ export type BypassDeps = {
 const RECENT_BLOCK_MS = 24 * 60 * 60 * 1000;
 const HANDSHAKE_TIMEOUT_MS = 8000;
 const FAIL_COOLDOWN_MS = 10 * 60 * 1000;
-const PROMPT_TIMEOUT_MS = 60_000;
+// Declining Android's VPN dialog is an answer: don't show it again for a day.
+const CONSENT_DENIED_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 // A ban confirmed this soon after the tunnel came up means traffic didn't go
 // through it (IPs moved) or WARP is banned too.
 const REBLOCK_WINDOW_MS = 2 * 60 * 1000;
@@ -85,7 +88,7 @@ export function parseDohAnswer(body: unknown): string[] {
 
 export function createBypass(deps: BypassDeps) {
   let loaded: Promise<void> | null = null;
-  let mode: BypassMode = "ask";
+  let mode: BypassMode = "on";
   let lastBlockAt = 0;
   let state: BypassState = deps.native ? "idle" : "unsupported";
   let reason: BypassFailure | undefined;
@@ -94,9 +97,6 @@ export function createBypass(deps: BypassDeps) {
   let reconfigured = false;
   let routes: string[] = [];
   let starting: Promise<boolean> | null = null;
-  let prompt: Promise<PromptChoice> | null = null;
-  let resolvePrompt: ((c: PromptChoice) => void) | null = null;
-  let laterThisSession = false;
   const listeners = new Set<(e: BypassEvent) => void>();
 
   const emit = (e: BypassEvent) => { for (const l of listeners) { try { l(e); } catch {} } };
@@ -109,8 +109,8 @@ export function createBypass(deps: BypassDeps) {
   function load(): Promise<void> {
     return (loaded ??= (async () => {
       try {
-        const m = await deps.storage.get(MODE_KEY);
-        if (m === "on" || m === "off" || m === "ask") mode = m;
+        // Only an explicit "off" sticks; 4.3.0's unanswered "ask" becomes on.
+        if ((await deps.storage.get(MODE_KEY)) === "off") mode = "off";
         const lb = Number(await deps.storage.get(LAST_BLOCK_KEY));
         if (Number.isFinite(lb) && lb > 0) lastBlockAt = lb;
       } catch { /* defaults */ }
@@ -120,8 +120,8 @@ export function createBypass(deps: BypassDeps) {
   const recentlyBlocked = () => lastBlockAt > 0 && deps.now() - lastBlockAt < RECENT_BLOCK_MS;
   const coolingDown = () => deps.now() < failedUntil;
 
-  async function fail(why: BypassFailure): Promise<false> {
-    failedUntil = deps.now() + FAIL_COOLDOWN_MS;
+  async function fail(why: BypassFailure, cooldownMs = FAIL_COOLDOWN_MS): Promise<false> {
+    failedUntil = deps.now() + cooldownMs;
     try { await deps.native?.down(); } catch {}
     setState("failed", why);
     return false;
@@ -181,7 +181,20 @@ export function createBypass(deps: BypassDeps) {
       try {
         const cfg = await loadOrRegister();
         if (!cfg) return fail("register");
-        if (!(await deps.native!.prepare())) return fail("consent-denied");
+        let granted: boolean;
+        try {
+          granted = await deps.native!.prepare();
+        } catch (e) {
+          // App backgrounded: no screen for Android's dialog. Not a refusal —
+          // stay idle (no cooldown) and retry at the next foreground request.
+          const err = e as { code?: string; message?: string } | null;
+          if (/NO_ACTIVITY|No foreground activity/.test(`${err?.code ?? ""} ${err?.message ?? ""}`)) {
+            setState("idle");
+            return false;
+          }
+          throw e;
+        }
+        if (!granted) return fail("consent-denied", CONSENT_DENIED_COOLDOWN_MS);
         if (!(await bringUp(cfg))) return false;
         upAt = deps.now();
         reconfigured = false;
@@ -207,27 +220,6 @@ export function createBypass(deps: BypassDeps) {
     await deps.storage.set(MODE_KEY, next).catch(() => {});
     if (next === "off") await stop();
     else if (next === "on") failedUntil = 0;
-  }
-
-  function requestPrompt(): Promise<PromptChoice> {
-    if (prompt) return prompt;
-    // No UI mounted to ask (e.g. tests, early startup): treat as "later".
-    if (!listeners.size) return Promise.resolve("later");
-    prompt = new Promise<PromptChoice>((resolve) => { resolvePrompt = resolve; });
-    emit({ type: "prompt" });
-    return prompt;
-  }
-
-  async function respondToPrompt(choice: PromptChoice): Promise<void> {
-    const r = resolvePrompt;
-    // Stray second callback from the dialog (e.g. a dismiss after a button).
-    if (!r) return;
-    prompt = null;
-    resolvePrompt = null;
-    if (choice === "allow") await setMode("on");
-    else if (choice === "never") await setMode("off");
-    else laterThisSession = true;
-    r?.(choice);
   }
 
   async function noteConfirmedBlock(host: string): Promise<void> {
@@ -257,7 +249,7 @@ export function createBypass(deps: BypassDeps) {
     if (mode === "on" && state !== "starting" && !coolingDown()) void start();
   }
 
-  /** Before an anime3rb request: re-arm the tunnel for a recently banned, consenting user. */
+  /** Before an anime3rb request: re-arm the tunnel for a recently banned user. */
   async function ensureIfRecentlyBlocked(): Promise<void> {
     if (!deps.native) return;
     await load();
@@ -266,20 +258,14 @@ export function createBypass(deps: BypassDeps) {
   }
 
   /**
-   * After a fetch hit a confirmed ban. Interactive (user-facing) fetches may
-   * wait on the prompt; background ones only trigger it. Resolves true when
-   * the tunnel is up and the fetch is worth retrying.
+   * After a fetch hit a confirmed ban: start the tunnel. Resolves true when it
+   * is up and the fetch is worth retrying through it.
    */
-  async function awaitForBlockedFetch(interactive: boolean): Promise<boolean> {
+  async function awaitForBlockedFetch(): Promise<boolean> {
     if (!deps.native) return false;
     await load();
     if (mode === "off" || state === "on" || coolingDown()) return false;
-    if (mode === "on") return start();
-    if (laterThisSession) return false;
-    const decision = requestPrompt();
-    if (!interactive) return false;
-    const choice = await Promise.race([decision, deps.sleep(PROMPT_TIMEOUT_MS).then(() => "later" as const)]);
-    return choice === "allow" ? start() : false;
+    return start();
   }
 
   return {
@@ -288,7 +274,6 @@ export function createBypass(deps: BypassDeps) {
     stop,
     setMode,
     getMode: async () => { await load(); return mode; },
-    respondToPrompt,
     noteConfirmedBlock,
     ensureIfRecentlyBlocked,
     awaitForBlockedFetch,
@@ -363,7 +348,7 @@ export function getBypass(): Bypass {
 }
 
 export const bypassEnsureIfRecentlyBlocked = () => getBypass().ensureIfRecentlyBlocked();
-export const bypassAwaitForBlockedFetch = (interactive: boolean) => getBypass().awaitForBlockedFetch(interactive);
+export const bypassAwaitForBlockedFetch = () => getBypass().awaitForBlockedFetch();
 
 /** Call once from the root layout. Returns a cleanup. */
 export function initBypass(): () => void {

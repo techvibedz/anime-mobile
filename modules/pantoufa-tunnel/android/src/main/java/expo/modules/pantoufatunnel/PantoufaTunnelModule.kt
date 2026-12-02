@@ -65,9 +65,11 @@ class PantoufaTunnelModule : Module() {
         promise.resolve(true)
         return@AsyncFunction
       }
+      // Nothing on screen to host the system dialog (app backgrounded). Not a
+      // refusal — JS retries at the next foreground request.
       val activity = appContext.currentActivity
       if (activity == null) {
-        promise.resolve(false)
+        promise.reject("NO_ACTIVITY", "No foreground activity to show VPN consent", null)
         return@AsyncFunction
       }
       pendingConsent?.resolve(false)

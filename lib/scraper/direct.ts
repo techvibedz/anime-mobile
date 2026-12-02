@@ -13,7 +13,7 @@
 import type { RawDetail, RawServer } from "./index";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { enqueue } from "./bus";
-import { EXTRACT_RENDERED_HTML } from "./scripts";
+import { COLLECT_VID3RB_SOURCES_AFTER, EXTRACT_RENDERED_HTML, HOOK_VID3RB_SOURCES_BEFORE } from "./scripts";
 import { fuzzyScore, fuzzyScoreNormalized, normFuzzy, sourceSearchQueries } from "../fuzzy";
 import { A3RB_CATALOG_SEED } from "./a3rbCatalogSeed";
 import { fetchArchiveHtml, isVid3rbPlayerUrlExpired } from "./a3rbArchive";
@@ -529,7 +529,7 @@ async function fetchAnime3rbHtml(url: string, marker: string, priority = false, 
 
   // The WebView was refused too (the gate is now marked) — this user is
   // genuinely banned. Offer / start the tunnel; on success retry once through it.
-  if (bypassable && isCfHardBlocked(url) && (await bypassAwaitForBlockedFetch(priority).catch(() => false))) {
+  if (bypassable && isCfHardBlocked(url) && (await bypassAwaitForBlockedFetch().catch(() => false))) {
     live = await fetchAnime3rbLive(url, marker, good, priority, background);
     if (live.html) return live.html;
   }
@@ -4225,7 +4225,7 @@ export async function extractDoodstream(embedUrl: string): Promise<{ url: string
 // follow + validate the redirect HERE and retry until an edge serves, then hand
 // the player the resolved direct URL. RN's fetch follows redirects and exposes
 // the final URL as `res.url`.
-async function resolveVid3rbCdnUrl(src: string): Promise<string | null> {
+async function resolveVid3rbCdnUrl(src: string, ua?: string): Promise<string | null> {
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 400 * attempt));
     const controller = new AbortController();
@@ -4234,7 +4234,8 @@ async function resolveVid3rbCdnUrl(src: string): Promise<string | null> {
       const res = await fetch(src, {
         signal: controller.signal,
         headers: {
-          "User-Agent": BROWSER_UA,
+          // The UA the sources were minted for (the WebView's real one).
+          "User-Agent": ua || BROWSER_UA,
           Referer: A3RB_BASE + "/",
           // Tiny range: confirms the resolved edge answers with a body (a hung
           // edge never gets here — the fetch aborts on the 8s timeout). Reading
@@ -4265,16 +4266,22 @@ async function resolveVid3rbCdnUrl(src: string): Promise<string | null> {
 // trailing `;` or none (markup drift). The match is valid JSON as-is (URLs use
 // JSON's escaped https:\/\/… slashes). Premium-gated tiers ship an empty src
 // and are dropped.
-function parseVid3rbSources(html: string): { src: string; res: number }[] {
+export function parseVid3rbSources(html: string): { src: string; res: number }[] {
   const m =
     html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])\s*;/) ||
     html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])/);
   if (!m) return [];
-  let sources: { src?: string; res?: string; label?: string; premium?: boolean }[] = [];
-  try { sources = JSON.parse(m[1]); } catch { return []; }
-  return sources
-    .filter((s) => s.src && /^https?:\/\//.test(s.src) && !s.premium)
-    .map((s) => ({ src: s.src as string, res: parseInt(s.res || "0", 10) || 0 }))
+  try { return normalizeVid3rbSources(JSON.parse(m[1])); } catch { return []; }
+}
+
+// Same entries the player hands video.js — from the old inline array or the
+// current /sources JSON reply. Premium tiers ship an empty src.
+export function normalizeVid3rbSources(value: unknown): { src: string; res: number }[] {
+  const list = Array.isArray(value) ? value : [];
+  return list
+    .filter((s): s is { src: string; res?: unknown; premium?: unknown } =>
+      !!s && typeof s.src === "string" && /^https?:\/\//.test(s.src) && !s.premium)
+    .map((s) => ({ src: s.src, res: parseInt(String(s.res ?? "0"), 10) || 0 }))
     .sort((a, b) => b.res - a.res); // highest resolution first (1080p preferred)
 }
 
@@ -4297,43 +4304,84 @@ function orderVid3rbSources(free: { src: string; res: number }[], desiredRes: nu
 async function resolveVid3rbFromSources(
   free: { src: string; res: number }[],
   desiredRes: number,
+  ua?: string,
 ): Promise<{ url: string; type: "hls" | "mp4" } | null> {
   for (const q of orderVid3rbSources(free, desiredRes)) {
-    const cdn = await resolveVid3rbCdnUrl(q.src);
+    const cdn = await resolveVid3rbCdnUrl(q.src, ua);
     if (cdn) return { url: cdn, type: /\.m3u8(\?|$)/i.test(cdn) ? "hls" : "mp4" };
   }
   return null;
 }
 
-// Building the server list already fetches+parses the vid3rb player page (to
-// enumerate qualities); the play-time extractor then fetched the SAME page
-// again — a wasted round-trip that, when Cloudflare challenges the raw GET,
-// escalates to a slow WebView render before the video can start. Cache the
-// parsed sources from the list-build so extraction reuses them and plays
-// (almost) immediately. The src URLs carry tokens that expire ~40min, so keep
-// the cache well under that and refetch if a cached source can't be validated.
-const _vid3rbSourcesCache = new Map<string, { sources: { src: string; res: number }[]; ts: number }>();
+// Building the server list loads the vid3rb player (to enumerate qualities);
+// pressing play needs the same sources. Cache them so playback starts in just
+// the redirect-resolve time. The src URLs carry tokens that expire ~40min, so
+// keep the cache well under that and refetch if a cached source can't be
+// validated.
+type Vid3rbSources = { sources: { src: string; res: number }[]; ua?: string };
+const _vid3rbSourcesCache = new Map<string, Vid3rbSources & { ts: number }>();
+const _vid3rbInflight = new Map<string, Promise<Vid3rbSources | null>>();
 const VID3RB_SOURCES_TTL = 25 * 60 * 1000;
-function cacheVid3rbSources(playerUrl: string, sources: { src: string; res: number }[]) {
-  if (sources.length) _vid3rbSourcesCache.set(playerUrl, { sources, ts: Date.now() });
+function cacheVid3rbSources(playerUrl: string, got: Vid3rbSources) {
+  if (got.sources.length) _vid3rbSourcesCache.set(playerUrl, { ...got, ts: Date.now() });
 }
-function getCachedVid3rbSources(playerUrl: string): { src: string; res: number }[] | null {
+function getCachedVid3rbSources(playerUrl: string): Vid3rbSources | null {
   const hit = _vid3rbSourcesCache.get(playerUrl);
-  if (hit && Date.now() - hit.ts < VID3RB_SOURCES_TTL) return hit.sources;
+  if (hit && Date.now() - hit.ts < VID3RB_SOURCES_TTL) return hit;
   if (hit) _vid3rbSourcesCache.delete(playerUrl);
   return null;
 }
 
+// One hidden-WebView load of the player (see HOOK_VID3RB_SOURCES_BEFORE).
+async function fetchVid3rbSourcesViaWebView(playerUrl: string, priority: boolean): Promise<Vid3rbSources | null> {
+  if (isCfHardBlocked(playerUrl)) return null;
+  try {
+    const r = (await enqueue({
+      url: playerUrl,
+      injectBefore: HOOK_VID3RB_SOURCES_BEFORE,
+      injectAfter: COLLECT_VID3RB_SOURCES_AFTER(25000),
+      timeoutMs: 30000,
+      priority,
+    })) as { sources?: unknown; html?: string; ua?: string } | null;
+    const sources = r?.sources !== undefined
+      ? normalizeVid3rbSources(r.sources)
+      : r?.html ? parseVid3rbSources(r.html) : [];
+    return sources.length ? { sources, ua: typeof r?.ua === "string" ? r.ua : undefined } : null;
+  } catch (e) {
+    // A real browser was refused: a confirmed ban (feeds the bypass).
+    if (/cf-hard-block/.test(String((e as Error)?.message ?? e))) markCfHardBlocked(playerUrl);
+    return null;
+  }
+}
+
+// Sources for a player URL, through the same ladder as anime3rb pages: re-arm
+// the bypass for a recently banned user, try, and on a confirmed ban start the
+// bypass and retry once. Concurrent callers (list build + play) share a load.
+async function loadVid3rbSources(playerUrl: string, priority: boolean): Promise<Vid3rbSources | null> {
+  const cached = getCachedVid3rbSources(playerUrl);
+  if (cached) return cached;
+  const running = _vid3rbInflight.get(playerUrl);
+  if (running) return running;
+  const job = (async () => {
+    await bypassEnsureIfRecentlyBlocked().catch(() => {});
+    let got = await fetchVid3rbSourcesViaWebView(playerUrl, priority);
+    if (!got && isCfHardBlocked(playerUrl) && (await bypassAwaitForBlockedFetch().catch(() => false))) {
+      got = await fetchVid3rbSourcesViaWebView(playerUrl, priority);
+    }
+    if (got) cacheVid3rbSources(playerUrl, got);
+    return got;
+  })().finally(() => { _vid3rbInflight.delete(playerUrl); });
+  _vid3rbInflight.set(playerUrl, job);
+  return job;
+}
+
 // List the available free resolutions for an anime3rb episode (e.g. [1080, 720,
 // 480]) from its player page. Used to expose each quality as a manual server
-// choice while also warming the parsed-source cache for fast playback.
-// Returns [] on any fetch/parse miss so the caller can degrade gracefully.
+// choice while also warming the source cache for fast playback.
+// Returns [] on any miss so the caller can degrade gracefully.
 export async function listVid3rbResolutions(playerUrl: string): Promise<number[]> {
-  const html = await fetchAnime3rbHtml(playerUrl, "video_sources");
-  if (!html) return [];
-  const free = parseVid3rbSources(html);
-  cacheVid3rbSources(playerUrl, free);
-  return free.map((s) => s.res).filter((r) => r > 0);
+  const got = await loadVid3rbSources(playerUrl, true);
+  return got ? got.sources.map((s) => s.res).filter((r) => r > 0) : [];
 }
 
 export async function extractVid3rb(playerUrlWithHint: string): Promise<{ url: string; type: "hls" | "mp4" } | null> {
@@ -4354,26 +4402,24 @@ export async function extractVid3rb(playerUrlWithHint: string): Promise<{ url: s
   // cache and fall through to a fresh fetch.
   const cached = getCachedVid3rbSources(playerUrl);
   if (cached) {
-    const r = await resolveVid3rbFromSources(cached, desiredRes);
+    const r = await resolveVid3rbFromSources(cached.sources, desiredRes, cached.ua);
     if (r) return r;
     _vid3rbSourcesCache.delete(playerUrl);
   }
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 600 * attempt));
-    const html = await fetchAnime3rbHtml(playerUrl, "video_sources", true);
-    if (!html) continue;
-    const free = parseVid3rbSources(html);
-    if (free.length === 0) return null;
-    cacheVid3rbSources(playerUrl, free);
+  // One retry: a Turnstile token occasionally isn't issued on the first load.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 800));
+    const got = await loadVid3rbSources(playerUrl, true);
+    if (!got) continue;
     // Hand the native player the RESOLVED files-N CDN URL. The reliability
     // problem was never the resolution — it was vid3rb's unretried redirect hop
     // (see resolveVid3rbCdnUrl) — so resolving it here makes every quality,
     // 1080p included, actually play.
-    const r = await resolveVid3rbFromSources(free, desiredRes);
+    const r = await resolveVid3rbFromSources(got.sources, desiredRes, got.ua);
     if (r) return r;
     // No edge could be validated (network down?) — return the chosen src and
     // let the native player / self-heal retry, rather than failing the server.
-    const top = orderVid3rbSources(free, desiredRes)[0];
+    const top = orderVid3rbSources(got.sources, desiredRes)[0];
     return { url: top.src, type: /\.m3u8(\?|$)/i.test(top.src) ? "hls" : "mp4" };
   }
   return null;

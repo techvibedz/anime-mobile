@@ -21,6 +21,7 @@ const UP4_BASE = "https://w1.anime4up.rest";
 const want = "test title";
 const genre = "action";
 const page = 1;
+const timeoutMs = 25000;
 // The real generated classifier is syntax-checked by videoProviders.test.ts.
 const providerClassifierScript = () => "function provider(url){return 'generic';}";
 
@@ -29,6 +30,7 @@ const names = [
   "EXTRACT_EPISODES_4UP", "EXTRACT_TITLE_MATCH", "EXTRACT_SEARCH",
   "EXTRACT_RECENT", "EXTRACT_LISTING", "EXTRACT_WIT_GENRE", "EXTRACT_VIDEO_SERVERS",
   "HOOK_VIDEO_BEFORE", "COLLECT_VIDEO_AFTER",
+  "HOOK_VID3RB_SOURCES_BEFORE", "COLLECT_VID3RB_SOURCES_AFTER",
 ];
 
 let failed = false;

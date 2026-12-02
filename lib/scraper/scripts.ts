@@ -1282,6 +1282,82 @@ true;
 // player without cookies (just Referer/Origin headers which the player
 // already sets).
 // ──────────────────────────────────────────────────────────────
+// vid3rb's player no longer inlines its qualities: the page passes an
+// invisible Cloudflare Turnstile check, then XHRs /player/<id>/sources with
+// that token (a raw GET gets 422). Loading the page in the hidden WebView lets
+// it run its own check like any visitor's browser; this document-start hook
+// records the reply. It also keeps the hidden player silent.
+export const HOOK_VID3RB_SOURCES_BEFORE = `
+(function () {
+  if (window.__pfVid3rbHook) return true;
+  window.__pfVid3rbHook = true;
+  window.__pfVid3rbSources = null;
+  window.__pfVid3rbStatus = 0;
+  try {
+    HTMLMediaElement.prototype.play = function () {
+      try { this.muted = true; this.pause(); } catch (e) {}
+      return Promise.resolve();
+    };
+  } catch (e) {}
+  try {
+    var X = window.XMLHttpRequest;
+    var origOpen = X.prototype.open;
+    var origSend = X.prototype.send;
+    X.prototype.open = function (method, url) {
+      this.__pfUrl = String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+    X.prototype.send = function () {
+      var xhr = this;
+      var u = xhr.__pfUrl || '';
+      if (u.indexOf('/player/') >= 0 && u.indexOf('/sources?') >= 0) {
+        xhr.addEventListener('load', function () {
+          window.__pfVid3rbStatus = xhr.status;
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try { window.__pfVid3rbSources = JSON.parse(xhr.responseText); } catch (e) {}
+          }
+        });
+      }
+      return origSend.apply(this, arguments);
+    };
+  } catch (e) {}
+  return true;
+})();
+`;
+
+// Waits for the hook's capture. Never interacts with the challenge: a visible
+// (managed) Turnstile, a rejected token, or a firewall page all fail fast so
+// the watch screen moves on to other servers.
+export const COLLECT_VID3RB_SOURCES_AFTER = (timeoutMs = 25000) => `(function(){${HELPERS}
+  if (window.__pfVid3rbCollecting) return true;
+  window.__pfVid3rbCollecting = true;
+  var started = Date.now();
+  var deadline = started + ${Math.max(5000, timeoutMs)};
+  function blocked() {
+    var t = (document.title || '') + ' ' + ((document.body && document.body.innerText) || '').slice(0, 2000);
+    return /Sorry, you have been blocked|You are unable to access/i.test(t);
+  }
+  function challengeVisible() {
+    var cw = document.querySelector('.captcha-wrapper');
+    if (!cw) return false;
+    try { return window.getComputedStyle(cw).display !== 'none' && Date.now() - started > 1500; } catch (e) { return false; }
+  }
+  function tick() {
+    var s = window.__pfVid3rbSources;
+    if (s && typeof s.length === 'number') { _send('result', { data: { sources: s, ua: navigator.userAgent } }); return; }
+    if (blocked()) { _send('error', { message: 'source firewall block (cf-hard-block)' }); return; }
+    var st = window.__pfVid3rbStatus;
+    if (st && (st < 200 || st > 299)) { _send('error', { message: 'vid3rb turnstile rejected (' + st + ')' }); return; }
+    if (challengeVisible()) { _send('error', { message: 'vid3rb turnstile needs interaction' }); return; }
+    var html = document.documentElement ? document.documentElement.outerHTML : '';
+    if (/video_sources\\s*=\\s*\\[\\{/.test(html)) { _send('result', { data: { html: html, ua: navigator.userAgent } }); return; }
+    if (Date.now() > deadline) { _send('error', { message: 'vid3rb sources timed out' }); return; }
+    setTimeout(tick, 250);
+  }
+  tick();
+  return true;
+})();`;
+
 export const COLLECT_VIDEO_AFTER = `
 (function () {
   // This script now runs in EVERY frame (allFrames job flag) so providers

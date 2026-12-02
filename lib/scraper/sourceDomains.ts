@@ -149,7 +149,10 @@ export function looksLikeCfHardBlock(html: string): boolean {
 export function isVerificationSourceUrl(rawUrl: string): boolean {
   if (identifySource(rawUrl)) return true;
   try {
-    return /(^|\.)(3asq\.online|mangalik\.net|lekmanga\.site|hijala\.com|mangawy\.org|vik(?:i|1)ngfile\.(?:com|site))$/i.test(new URL(rawUrl).hostname);
+    // vid3rb's player gates its sources behind Cloudflare Turnstile, which
+    // checks the UA string against the real browser — so it needs the
+    // WebView's genuine UA, not the spoofed one.
+    return /(^|\.)(3asq\.online|mangalik\.net|lekmanga\.site|hijala\.com|mangawy\.org|vik(?:i|1)ngfile\.(?:com|site)|vid3rb\.com)$/i.test(new URL(rawUrl).hostname);
   } catch {
     return false;
   }

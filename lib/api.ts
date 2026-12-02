@@ -31,6 +31,7 @@ import {
   findUp4EpisodeAcrossPages,
   searchAnime3rbDirect,
   searchAnime3rbCatalog,
+  isAnime3rbBlocked,
   searchAnime3rbDirectList,
   searchAnime3rbFamily,
   scrapeAnime3rbEpisodeServers,
@@ -1145,6 +1146,7 @@ function rememberAnime3rbTitleUrl(animeTitle: string, url: string) {
 }
 
 async function resolveAnime3rbTitleUrl(animeTitle: string): Promise<string | null> {
+  if (isAnime3rbBlocked()) return null;
   if (!animeTitle) return null;
   const key = animeTitle.toLowerCase().trim();
   const cached = await peekAnime3rbTitleUrl(animeTitle);
@@ -1253,6 +1255,9 @@ export function prefetchAnime3rbServers(animeTitle: string, epNumber: number): v
 // Explicit refresh is the retry boundary; identical in-flight calls coalesce.
 async function fetchAnime3rbServersFresh(animeTitle: string, epNumber: number): Promise<RawServer[]> {
   if (!animeTitle || epNumber == null) return [];
+  // anime3rb firewall-blocks this device: fail instantly so the other sources'
+  // servers aren't held behind doomed lookups (re-probed every 30 min).
+  if (isAnime3rbBlocked()) return [];
   const epUrlFor = (slug: string) => `https://anime3rb.com/episode/${slug}/${epNumber}`;
   const memKey = a3rbServersKey(animeTitle, epNumber);
 

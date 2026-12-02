@@ -23,6 +23,7 @@ const direct = load("lib/scraper/direct.ts", {
   "./bus": { enqueue: (job) => browser(job) }, "./scripts": scripts,
   "../fuzzy": { fuzzyScore: () => 0 }, "../remoteLog": { remoteLog: () => {} }, "./a3rbCatalogSeed": { A3RB_CATALOG_SEED: "" },
   "../videoProviders": { VIDEO_USER_AGENT: "test-browser" }, "./sourceDomains": domains, "./timing": { recordTiming: () => {}, hostLabel: () => "test" },
+  "./cfGate": { isCfHardBlocked: () => false, markCfHardBlocked: () => {}, clearCfHardBlock: () => {} },
 }, { ...shortTimers, fetch: (url, init) => { requests.push(url); return fetcher(url, init); } },
 "\nexport { rawGetA3rb, fetchWitPlayerResponse };\n");
 

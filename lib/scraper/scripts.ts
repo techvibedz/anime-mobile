@@ -95,6 +95,13 @@ function _waitFor(checkFn, doneFn, timeoutMs, intervalMs) {
     var cfActive = !!document.querySelector('#challenge-running, .cf-browser-verification, #challenge-stage, #cf-challenge-running, #cf-please-wait');
     var t = (document.title || '').toLowerCase();
     if (t.indexOf('moment') >= 0 || t.indexOf('لحظة') >= 0) cfActive = true;
+    // Cloudflare FIREWALL block page: no challenge will ever clear it, so fail
+    // now instead of holding this WebView slot until the timeout.
+    if (document.readyState !== 'loading' && document.querySelector('#cf-error-details') && /you have been blocked|unable to access/i.test((document.body && document.body.textContent) || '')) {
+      clearInterval(iv);
+      _send('error', { message: 'source firewall block (cf-hard-block)' });
+      return;
+    }
     // Never evaluate the check while the HTML is still streaming in. The
     // scraper now gets injected at the document's first bytes, so a partial
     // DOM can satisfy a selector check (an ad iframe, the page header) long

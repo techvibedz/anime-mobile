@@ -58,6 +58,7 @@ function storage(): { getItem(k: string): Promise<string | null>; setItem(k: str
 
 /** Load the persisted CF-prone hosts. Safe to call repeatedly. */
 export function loadCfGate(): Promise<void> {
+  loadHardBlocks();
   if (loaded) return Promise.resolve();
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
@@ -127,6 +128,8 @@ export function hostsNeedingWarm(freshMs = 25 * 60_000, now = Date.now()): strin
   for (const [host, s] of hosts) {
     if (!s.lastBlockedAt || now - s.lastBlockedAt >= PRONE_MS) continue;
     if (s.lastClearedAt && now - s.lastClearedAt < freshMs) continue;
+    // A firewall block can't be warmed away — loading it only burns a slot.
+    if ((hardUntil.get(host) ?? 0) > now) continue;
     out.push(host);
   }
   return out;
@@ -143,8 +146,72 @@ export function cfGateSnapshot(now = Date.now()): { host: string; blocked: boole
   }));
 }
 
+/* ── Hard (firewall) blocks ──
+ * A Cloudflare "you have been blocked" page can't be solved by the WebView, so
+ * the host is skipped ENTIRELY (direct + WebView) for HARD_BLOCK_MS, persisted
+ * across launches so a cold start doesn't pay the stall again. When it expires
+ * the next request is a single cheap probe: still blocked → re-marked; site
+ * back → normal behaviour resumes on its own. */
+const HARD_BLOCK_MS = 30 * 60_000;
+const HARD_STORAGE_KEY = "@cf_gate_hard_v1";
+const hardUntil = new Map<string, number>();
+let hardLoaded = false;
+
+function loadHardBlocks(): void {
+  if (hardLoaded) return;
+  hardLoaded = true;
+  void (async () => {
+    try {
+      const raw = await storage()?.getItem(HARD_STORAGE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+      const now = Date.now();
+      for (const [host, until] of Object.entries(parsed)) {
+        if (typeof until === "number" && until > now && !(hardUntil.get(host)! > until)) hardUntil.set(host, until);
+      }
+    } catch { /* ignore */ }
+  })();
+}
+
+function persistHard(): void {
+  const now = Date.now();
+  const out: Record<string, number> = {};
+  for (const [host, until] of hardUntil) if (until > now) out[host] = until;
+  void storage()?.setItem(HARD_STORAGE_KEY, JSON.stringify(out)).catch(() => {});
+}
+
+/** The host answered with a Cloudflare firewall block page. */
+export function markCfHardBlocked(url: string, now = Date.now(), ms = HARD_BLOCK_MS): void {
+  const host = hostnameOf(url);
+  if (!host) return;
+  hardUntil.set(host, now + ms);
+  persistHard();
+}
+
+/** The host served real content again. */
+export function clearCfHardBlock(url: string): void {
+  const host = hostnameOf(url);
+  if (!host || !hardUntil.has(host)) return;
+  hardUntil.delete(host);
+  persistHard();
+}
+
+/** True while every request to this host should fail fast. */
+export function isCfHardBlocked(url: string, now = Date.now()): boolean {
+  loadHardBlocks();
+  const host = hostnameOf(url);
+  if (!host) return false;
+  return (hardUntil.get(host) ?? 0) > now;
+}
+
+/** Debug-screen view of the hard-blocked hosts (seconds left). */
+export function cfHardBlockSnapshot(now = Date.now()): { host: string; blockedForS: number }[] {
+  return [...hardUntil].filter(([, u]) => u > now).map(([host, u]) => ({ host, blockedForS: Math.round((u - now) / 1000) }));
+}
+
 /** Test hook. */
 export function _resetCfGate(): void {
+  hardUntil.clear();
+  hardLoaded = false;
   hosts.clear();
   loaded = false;
   loadPromise = null;

@@ -13,7 +13,7 @@
 
 import { AppState, type AppStateStatus } from "react-native";
 import { enqueue } from "./bus";
-import { hostsNeedingWarm, loadCfGate } from "./cfGate";
+import { hostsNeedingWarm, loadCfGate, markCfHardBlocked } from "./cfGate";
 import { identifySource } from "./sourceDomains";
 import { WARM_CF } from "./scripts";
 import { flushTimingSummary, recordTiming } from "./timing";
@@ -37,6 +37,7 @@ async function warmHost(host: string): Promise<void> {
     recordTiming({ kind: "cf-warm", host, ms: Date.now() - t0, outcome: "ok" });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    if (/cf-hard-block/.test(msg)) markCfHardBlocked(`https://${host}/`);
     recordTiming({ kind: "cf-warm", host, ms: Date.now() - t0, outcome: /challenge/i.test(msg) ? "cf" : /timeout|timed out/i.test(msg) ? "timeout" : "error" });
   } finally {
     inFlight.delete(host);

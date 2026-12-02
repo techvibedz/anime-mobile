@@ -18,7 +18,7 @@ import { fuzzyScore, fuzzyScoreNormalized, normFuzzy, sourceSearchQueries } from
 import { A3RB_CATALOG_SEED } from "./a3rbCatalogSeed";
 import { remoteLog } from "../remoteLog";
 import { hostLabel, recordTiming, type TimingOutcome } from "./timing";
-import { isCfBlocked, markCfBlocked } from "./cfGate";
+import { clearCfHardBlock, isCfBlocked, isCfHardBlocked, markCfBlocked, markCfHardBlocked } from "./cfGate";
 import { hedge } from "./hedge";
 import { classifyProvider, classifyProviderWithName, probeMediaUrl, videoPlaybackHeaders, VIDEO_USER_AGENT as BROWSER_UA } from "../videoProviders";
 import {
@@ -30,6 +30,7 @@ import {
   isRetryableSourceStatus,
   isValidSourceHtml,
   looksLikeCfChallenge,
+  looksLikeCfHardBlock,
   markSourceHealthy,
   rewriteToCandidate,
   SOURCE_DOMAINS,
@@ -311,10 +312,20 @@ async function rawGetA3rb(url: string, background = false): Promise<{ html: stri
 // Synthetic status for "skipped: host is CF-blocked" — not 404/410/429, so
 // fetchAnime3rbHtml escalates straight to the WebView.
 const CF_SKIPPED_STATUS = 403;
+// Synthetic status for "host serves a Cloudflare FIREWALL block" (see
+// looksLikeCfHardBlock). Terminal: the WebView can't solve it either.
+export const HARD_BLOCKED_STATUS = 451;
+
+/** anime3rb.com currently answers with a Cloudflare firewall block (re-probed
+ * every 30 min). Callers skip anime3rb work entirely while this is true. */
+export function isAnime3rbBlocked(): boolean {
+  return isCfHardBlocked(A3RB_BASE + "/");
+}
 
 async function rawGetA3rbAttempts(url: string, background: boolean): Promise<{ html: string | null; status: number }> {
   const ATTEMPT_TIMEOUTS = [8000, 20000];
   const ATTEMPTS = ATTEMPT_TIMEOUTS.length;
+  if (isCfHardBlocked(url)) return { html: null, status: HARD_BLOCKED_STATUS };
   const candidates = (await getSourceCandidates(url)).filter((c) => !isCfBlocked(c));
   // Known-challenged host: skip the doomed GET (and save the shared anime3rb
   // rate budget) — the caller renders it in the WebView instead.
@@ -342,6 +353,11 @@ async function rawGetA3rbAttempts(url: string, background: boolean): Promise<{ h
       // WebView now and remember the block for the next requests.
       if (res.status === 403 || res.status === 503) {
         const body = await res.text().catch(() => "");
+        if (looksLikeCfHardBlock(body)) {
+          markCfHardBlocked(url);
+          markCfHardBlocked(attemptUrl);
+          return { html: null, status: HARD_BLOCKED_STATUS };
+        }
         if (looksLikeCfChallenge(body)) {
           markCfBlocked(attemptUrl);
           return { html: null, status: res.status };
@@ -350,6 +366,7 @@ async function rawGetA3rbAttempts(url: string, background: boolean): Promise<{ h
       if (res.ok) {
         const html = await res.text();
         if (!identifySource(attemptUrl) ? !looksLikeCfChallenge(html) : isValidSourceHtml("anime3rb", html)) {
+          clearCfHardBlock(url);
           void markSourceHealthy(attemptUrl).catch(() => {});
           return { html, status: res.status };
         }
@@ -377,6 +394,8 @@ async function rawGetA3rbAttempts(url: string, background: boolean): Promise<{ h
 // returns its fully-rendered HTML once `marker` appears (CF solved). Returns
 // null on timeout/error so callers degrade gracefully.
 async function fetchHtmlViaWebView(url: string, marker: string, priority = false, timeoutMs = 25000, signal?: AbortSignal): Promise<string | null> {
+  // Firewall-blocked host: the WebView would only sit on the block page.
+  if (isCfHardBlocked(url)) return null;
   try {
     const r = (await enqueue({
       url,
@@ -386,8 +405,14 @@ async function fetchHtmlViaWebView(url: string, marker: string, priority = false
       priority,
     }, signal)) as { html?: string } | null;
     const html = r?.html || null;
+    if (html && looksLikeCfHardBlock(html)) {
+      markCfHardBlocked(url);
+      return null;
+    }
     return html && !looksLikeCfChallenge(html) && (!marker || html.includes(marker)) ? html : null;
-  } catch {
+  } catch (e) {
+    // The injected _waitFor bails early on a firewall page (see scripts.ts).
+    if (/cf-hard-block/.test(String((e as Error)?.message ?? e))) markCfHardBlocked(url);
     return null;
   }
 }
@@ -418,7 +443,7 @@ async function fetchAnime3rbHtml(url: string, marker: string, priority = false, 
   const good = (h: string | null): h is string => !!h && !looksLikeCfChallenge(h) && (!marker || h.indexOf(marker) >= 0);
   // 404/410: genuine miss. 429: the WebView shares this IP's limit — rendering
   // there only adds a ~25s stall before failing the same way.
-  const terminal = (status: number) => status === 404 || status === 410 || status === 429;
+  const terminal = (status: number) => status === 404 || status === 410 || status === 429 || status === HARD_BLOCKED_STATUS;
   if (!priority) {
     // Background reads stay strictly sequential: running the WebView alongside
     // would spend the shared anime3rb rate budget twice.
@@ -2900,6 +2925,8 @@ export async function searchAnime3rbDirectList(
   query: string,
   onResult?: (card: WitCard) => void,
 ): Promise<WitCard[] | null> {
+  // Site firewall-blocks us: an empty answer, not an "incomplete" search.
+  if (isAnime3rbBlocked()) return [];
   if (!(await fetchA3rbCatalog()).length) return null;
   const matches = new Map<string, { slug: string; score: number }>();
   for (const sourceQuery of sourceSearchQueries(query)) {

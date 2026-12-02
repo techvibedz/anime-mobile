@@ -135,6 +135,17 @@ export function looksLikeCfChallenge(html: string): boolean {
   return /just a moment|cf-browser-verification|cf_chl_opt|id=["']cf-please-wait["']|Checking your browser|Attention Required/i.test(html);
 }
 
+/**
+ * Cloudflare FIREWALL block ("Sorry, you have been blocked" / error 1020-ish).
+ * Unlike a challenge, a real browser can't solve this: the WebView just sits on
+ * the block page until its timeout. anime3rb started serving this to every
+ * visitor in late 2026 (site moved to a premium Stremio addon), which turned
+ * each anime3rb lookup into a 25s WebView stall that also held a scraper slot.
+ */
+export function looksLikeCfHardBlock(html: string): boolean {
+  return /Sorry, you have been blocked|You are unable to access|id=["']cf-error-details["'][\s\S]{0,4000}?(block_headline|Why have I been blocked)/i.test(html);
+}
+
 export function isVerificationSourceUrl(rawUrl: string): boolean {
   if (identifySource(rawUrl)) return true;
   try {

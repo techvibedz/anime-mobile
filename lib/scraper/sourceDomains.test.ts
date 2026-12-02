@@ -6,6 +6,8 @@ import {
   isRetryableSourceStatus,
   isTopLevelWebViewError,
   isValidSourceHtml,
+  looksLikeCfChallenge,
+  looksLikeCfHardBlock,
   nextCandidateIndex,
   preferredHostFromValue,
   sourceCandidates,
@@ -89,5 +91,24 @@ assert.equal(
   true,
 );
 assert.equal(isTopLevelWebViewError(undefined, "https://witanime.you/anime/example/"), true);
+
+// Cloudflare firewall block (anime3rb, Dec 2026) vs a solvable challenge.
+const hardBlock = `<title>Attention Required! | Cloudflare</title><div id="cf-error-details" class="cf-error-details-wrapper"><h1 data-translate="block_headline">Sorry, you have been blocked</h1><h2>You are unable to access anime3rb.com</h2>`;
+assert.equal(looksLikeCfHardBlock(hardBlock), true);
+assert.equal(looksLikeCfHardBlock(`<title>Just a moment...</title><div id="cf-please-wait"></div>`), false);
+assert.equal(looksLikeCfChallenge(`<title>Just a moment...</title>`), true);
+assert.equal(looksLikeCfHardBlock(`<html><head><meta property="og:title" content="One Piece"></head><body>video_url</body></html>`), false);
+
+// Hard-block memory: host-wide, expires, cleared by real content.
+const gate = require("./cfGate") as typeof import("./cfGate");
+gate._resetCfGate();
+const t0 = 1_000_000;
+gate.markCfHardBlocked("https://anime3rb.com/episode/x/1", t0);
+assert.equal(gate.isCfHardBlocked("https://anime3rb.com/titles/y", t0 + 1000), true);
+assert.equal(gate.isCfHardBlocked("https://witanime.you/", t0 + 1000), false);
+assert.equal(gate.isCfHardBlocked("https://anime3rb.com/", t0 + 31 * 60_000), false);
+gate.markCfHardBlocked("https://anime3rb.com/", Date.now());
+gate.clearCfHardBlock("https://anime3rb.com/titles/z");
+assert.equal(gate.isCfHardBlocked("https://anime3rb.com/"), false);
 
 console.log("sourceDomains tests passed");

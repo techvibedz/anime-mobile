@@ -7,6 +7,8 @@ import { scrapeWitanimeHome, extractVideoUrl } from "../lib/scraper";
 import { diagnoseAnime3rb } from "../lib/api";
 import { summarizeTimings, clearTimings, getTimings } from "../lib/scraper/timing";
 import { cfGateSnapshot } from "../lib/scraper/cfGate";
+import { archiveSnapshot } from "../lib/scraper/a3rbArchive";
+import { getBypass } from "../lib/net/bypass";
 import { C, R, F } from "../lib/theme";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
@@ -36,7 +38,11 @@ export default function ScraperDebug() {
     const gateLines = gate.length
       ? gate.map((g) => `${g.host}: ${g.blocked ? `BLOCKED ${g.blockedForS}s` : "open"}  last CF ${g.lastBlockedMinAgo ?? "-"}m ago  cleared ${g.lastClearedMinAgo ?? "-"}m ago`)
       : ["(no Cloudflare challenges seen)"];
-    setTimingText(`${getTimings().length} samples\n\n${lines.join("\n")}\n\nCloudflare gate:\n${gateLines.join("\n")}`);
+    const bp = getBypass().snapshot();
+    const archive = archiveSnapshot();
+    const bypassLine = `supported=${bp.supported} mode=${bp.mode} state=${bp.state}${bp.reason ? ` (${bp.reason})` : ""}  last ban ${bp.lastBlockMinAgo ?? "-"}m ago\n   routes: ${bp.routes.join(" ") || "-"}`;
+    const archiveLine = `wayback: ${archive.htmlEntries} pages cached, newest ${archive.freshestMinAgo ?? "-"}m ago`;
+    setTimingText(`${getTimings().length} samples\n\n${lines.join("\n")}\n\nCloudflare gate:\n${gateLines.join("\n")}\n\nanime3rb bypass:\n${bypassLine}\n${archiveLine}`);
   }
 
   // anime3rb chain diagnostic

@@ -775,6 +775,20 @@ export const ar = {
   settingsShowReactionsDesc: "عرض تفاعلات الآخرين وخريطة أقوى اللحظات أثناء المشاهدة",
   settingsRecapOffers: "ملخص ما سبق",
   settingsRecapOffersDesc: "اقتراح ملخص ذكي لما حدث عند العودة لأنمي بعد انقطاع",
+  settingsBypass: "تجاوز حجب anime3rb تلقائيًا",
+  settingsBypassDesc: "يعمل فقط عندما تكون شبكتك محجوبة — عبر Cloudflare WARP لاتصالات anime3rb وحدها",
+  // Built-in bypass (lib/net/bypass.ts)
+  bypassPromptTitle: "anime3rb محجوب على شبكتك",
+  bypassPromptBody:
+    "موقع anime3rb يرفض الاتصال من شبكتك. يمكن للتطبيق تجاوز الحجب تلقائيًا عبر Cloudflare WARP المجاني — لاتصالات anime3rb فقط، وبقية التطبيق تبقى على شبكتك العادية.\n\nسيطلب أندرويد إذن VPN مرة واحدة.",
+  bypassAllow: "تفعيل",
+  bypassLater: "ليس الآن",
+  bypassNever: "لا تسأل مجددًا",
+  bypassFailedTitle: "تعذّر تجاوز الحجب",
+  bypassFailed: (reason: string) =>
+    reason === "consent-denied" ? "لم يُمنح إذن VPN، لذلك لن يُفعَّل التجاوز." :
+    reason === "warp-blocked" ? "anime3rb يحجب شبكة WARP أيضًا. سنعرض ما يتوفر من النسخ المؤرشفة والمصادر الأخرى." :
+    "تعذّر الاتصال بـ Cloudflare WARP الآن. سنحاول مجددًا لاحقًا.",
   // Filler / canon
   fillerBadge: "فلر",
   mixedBadge: "مختلط",

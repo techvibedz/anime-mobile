@@ -38,6 +38,7 @@ import {
   clearContentCache,
   type NotificationScope,
 } from "../lib/settings";
+import { getBypass } from "../lib/net/bypass";
 import {
   requestNotificationPermission,
   hasNotificationPermission,
@@ -71,6 +72,9 @@ export default function SettingsScreen() {
   const [skipFiller, setSkipFillerState] = useState(false);
   const [showReactions, setShowReactionsState] = useState(true);
   const [recapOffers, setRecapOffersState] = useState(true);
+  // Only binaries that ship the tunnel module show the bypass row.
+  const [bypassSupported] = useState(() => getBypass().snapshot().supported);
+  const [bypassOn, setBypassOn] = useState(false);
   const [scope, setScope] = useState<NotificationScope>("all");
   const [prefetch, setPrefetch] = useState(true);
   const [dailyAnime, setDailyAnime] = useState(false);
@@ -90,6 +94,7 @@ export default function SettingsScreen() {
       getSkipFiller().then(setSkipFillerState);
       getShowReactions().then(setShowReactionsState);
       getRecapOffers().then(setRecapOffersState);
+      getBypass().getMode().then((m) => setBypassOn(m === "on"));
       getNotificationScope().then(setScope);
       getPrefetchNext().then(setPrefetch);
       getDailyAnimeNotif().then(setDailyAnime);
@@ -171,6 +176,12 @@ export default function SettingsScreen() {
   const toggleRecapOffers = useCallback(async (value: boolean) => {
     setRecapOffersState(value);
     await setRecapOffers(value);
+  }, []);
+
+  // On = start silently whenever anime3rb confirms a ban; off = never ask again.
+  const toggleBypass = useCallback(async (value: boolean) => {
+    setBypassOn(value);
+    await getBypass().setMode(value ? "on" : "off");
   }, []);
 
   const togglePrefetch = useCallback(async (value: boolean) => {
@@ -369,6 +380,19 @@ export default function SettingsScreen() {
             onChange={toggleRecapOffers}
           />
           <Divider />
+          {bypassSupported && (
+            <>
+              <ToggleRow
+                icon="shield-checkmark-outline"
+                tint={C.accent}
+                title={t.settingsBypass}
+                desc={t.settingsBypassDesc}
+                value={bypassOn}
+                onChange={toggleBypass}
+              />
+              <Divider />
+            </>
+          )}
           <ToggleRow
             icon="download-outline"
             tint={C.gold}

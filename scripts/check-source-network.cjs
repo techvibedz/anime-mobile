@@ -23,6 +23,8 @@ const direct = load("lib/scraper/direct.ts", {
   "./bus": { enqueue: (job) => browser(job) }, "./scripts": scripts,
   "../fuzzy": { fuzzyScore: () => 0 }, "../remoteLog": { remoteLog: () => {} }, "./a3rbCatalogSeed": { A3RB_CATALOG_SEED: "" },
   "../videoProviders": { VIDEO_USER_AGENT: "test-browser" }, "./sourceDomains": domains, "./timing": load("lib/scraper/timing.ts"), "./cfGate": load("lib/scraper/cfGate.ts"), "./hedge": load("lib/scraper/hedge.ts"),
+  "./a3rbArchive": { fetchArchiveHtml: async () => null, isVid3rbPlayerUrlExpired: () => false },
+  "../net/bypass": { bypassAwaitForBlockedFetch: async () => false, bypassEnsureIfRecentlyBlocked: async () => {}, isBypassHost: () => false },
 }, { ...shortTimers, fetch: (url, init) => { requests.push(url); return fetcher(url, init); } },
 "\nexport { rawGetA3rb, fetchWitPlayerResponse };\n");
 

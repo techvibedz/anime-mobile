@@ -1,0 +1,22 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.pantoufatunnel'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.pantoufatunnel"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  // Official WireGuard Android tunnel library (Apache-2.0): GoBackend +
+  // VpnService + the userspace wireguard-go engine, per-ABI native libs.
+  implementation 'com.wireguard.android:tunnel:1.0.20230706'
+}

@@ -151,8 +151,15 @@ export function cfGateSnapshot(now = Date.now()): { host: string; blocked: boole
  * the host is skipped ENTIRELY (direct + WebView) for HARD_BLOCK_MS, persisted
  * across launches so a cold start doesn't pay the stall again. When it expires
  * the next request is a single cheap probe: still blocked → re-marked; site
- * back → normal behaviour resumes on its own. */
-const HARD_BLOCK_MS = 30 * 60_000;
+ * back → normal behaviour resumes on its own.
+ *
+ * The window used to be 30 min, chosen for the old "the whole site is dead"
+ * scenario. In practice Cloudflare's per-IP firewall rulings cycle in minutes
+ * (ASN-level mobile IPs are especially bursty), so a 10 min window is a better
+ * trade: a transient flag clears within one normal browsing session instead of
+ * stranding the user for half an hour. The probe on expiry is a single raw
+ * GET, so a persistent block just re-marks without burning a WebView slot. */
+const HARD_BLOCK_MS = 10 * 60_000;
 const HARD_STORAGE_KEY = "@cf_gate_hard_v1";
 const hardUntil = new Map<string, number>();
 let hardLoaded = false;
@@ -179,12 +186,25 @@ function persistHard(): void {
   void storage()?.setItem(HARD_STORAGE_KEY, JSON.stringify(out)).catch(() => {});
 }
 
+// Only the WebView paths mark hard blocks (a raw-GET block isn't conclusive —
+// the WebView's browser fingerprint may still pass), so every call here is a
+// confirmed firewall ban. The WARP bypass listens for exactly that signal.
+type HardBlockListener = (host: string) => void;
+const hardBlockListeners = new Set<HardBlockListener>();
+export function onCfHardBlock(listener: HardBlockListener): () => void {
+  hardBlockListeners.add(listener);
+  return () => { hardBlockListeners.delete(listener); };
+}
+
 /** The host answered with a Cloudflare firewall block page. */
 export function markCfHardBlocked(url: string, now = Date.now(), ms = HARD_BLOCK_MS): void {
   const host = hostnameOf(url);
   if (!host) return;
   hardUntil.set(host, now + ms);
   persistHard();
+  for (const listener of hardBlockListeners) {
+    try { listener(host); } catch { /* a listener must never break the gate */ }
+  }
 }
 
 /** The host served real content again. */
@@ -210,6 +230,7 @@ export function cfHardBlockSnapshot(now = Date.now()): { host: string; blockedFo
 
 /** Test hook. */
 export function _resetCfGate(): void {
+  hardBlockListeners.clear();
   hardUntil.clear();
   hardLoaded = false;
   hosts.clear();

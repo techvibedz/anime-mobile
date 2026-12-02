@@ -47,6 +47,7 @@ import type { UpdateInfo } from "../lib/updater";
 import { UpdateModal } from "../components/UpdateModal";
 import { ScraperHost } from "../lib/scraper";
 import { startCfWarmup } from "../lib/scraper/cfWarm";
+import { BypassPrompt } from "../components/BypassPrompt";
 import { initAds } from "../lib/ads";
 import { SidebarProvider } from "../components/Sidebar";
 import { CompletionProvider } from "../lib/completion";
@@ -511,6 +512,7 @@ export default function RootLayout() {
           </CompletionProvider>
         </AuthProvider>
         <ScraperHost />
+        <BypassPrompt />
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

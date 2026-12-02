@@ -16,6 +16,8 @@ import { enqueue } from "./bus";
 import { EXTRACT_RENDERED_HTML } from "./scripts";
 import { fuzzyScore, fuzzyScoreNormalized, normFuzzy, sourceSearchQueries } from "../fuzzy";
 import { A3RB_CATALOG_SEED } from "./a3rbCatalogSeed";
+import { fetchArchiveHtml, isVid3rbPlayerUrlExpired } from "./a3rbArchive";
+import { bypassAwaitForBlockedFetch, bypassEnsureIfRecentlyBlocked, isBypassHost } from "../net/bypass";
 import { remoteLog } from "../remoteLog";
 import { hostLabel, recordTiming, type TimingOutcome } from "./timing";
 import { clearCfHardBlock, isCfBlocked, isCfHardBlocked, markCfBlocked, markCfHardBlocked } from "./cfGate";
@@ -343,19 +345,33 @@ async function rawGetA3rbAttempts(url: string, background: boolean): Promise<{ h
           "User-Agent": BROWSER_UA,
           "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           "Accept-Language": "ar,en;q=0.9",
+          // Client Hints a real Chrome 120 Android sends on a navigation.
+          // Cloudflare's "verified browser" check compares these against the
+          // declared UA; a missing set is a strong "not-a-browser" signal
+          // that flips the bot-score into the firewall.
+          "Sec-CH-UA": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+          "Sec-CH-UA-Mobile": "?1",
+          "Sec-CH-UA-Platform": '"Android"',
+          "Sec-Fetch-Dest": "document",
+          "Sec-Fetch-Mode": "navigate",
+          "Sec-Fetch-Site": "none",
+          "Sec-Fetch-User": "?1",
+          "Upgrade-Insecure-Requests": "1",
           Referer: rewriteToCandidate(A3RB_BASE + "/", attemptUrl),
         },
       });
       lastStatus = res.status;
       // Rate-limited: a retry 0.5s later lands in the same window — stop.
       if (res.status === 429) return { html: null, status: 429 };
-      // Cloudflare challenge: a retry is challenged too — hand over to the
-      // WebView now and remember the block for the next requests.
+      // Cloudflare challenge / firewall: a retry at this layer won't clear — but
+      // DO NOT mark the hard-block gate yet. The raw GET uses OkHttp's TLS/UA
+      // fingerprint, which Cloudflare flags on many mobile IPs where the system
+      // Chrome WebView (different ja3 + Client Hints) still passes. The caller
+      // escalates to fetchHtmlViaWebView on this status, and that path marks
+      // hard-block only when the WebView ALSO sees the firewall page.
       if (res.status === 403 || res.status === 503) {
         const body = await res.text().catch(() => "");
         if (looksLikeCfHardBlock(body)) {
-          markCfHardBlocked(url);
-          markCfHardBlocked(attemptUrl);
           return { html: null, status: HARD_BLOCKED_STATUS };
         }
         if (looksLikeCfChallenge(body)) {
@@ -439,8 +455,25 @@ const DIRECT_HEDGE_MS = 5000;
 // page). Fast path: a raw GET whose body carries the marker and isn't a
 // challenge. Otherwise — block, challenge, timeout, or marker-missing — render
 // it in the WebView. A clean 404 short-circuits to null (genuine miss).
-async function fetchAnime3rbHtml(url: string, marker: string, priority = false, background = false): Promise<string | null> {
-  const good = (h: string | null): h is string => !!h && !looksLikeCfChallenge(h) && (!marker || h.indexOf(marker) >= 0);
+type A3rbLiveResult = {
+  /** Verified page (marker present, not a challenge). */
+  html: string | null;
+  /** Unverified last body, handed back when nothing better exists. */
+  fallback: string | null;
+  status: number;
+};
+
+// One live attempt: raw GET, escalating to the WebView. A hard block from the
+// raw GET still escalates — the WebView's system-Chrome TLS/UA fingerprint
+// often passes where OkHttp's does not; fetchHtmlViaWebView marks the gate
+// itself when the WebView ALSO hits the firewall page (a confirmed ban).
+async function fetchAnime3rbLive(
+  url: string,
+  marker: string,
+  good: (h: string | null) => h is string,
+  priority: boolean,
+  background: boolean,
+): Promise<A3rbLiveResult> {
   // 404/410: genuine miss. 429: the WebView shares this IP's limit — rendering
   // there only adds a ~25s stall before failing the same way.
   const terminal = (status: number) => status === 404 || status === 410 || status === 429 || status === HARD_BLOCKED_STATUS;
@@ -448,26 +481,61 @@ async function fetchAnime3rbHtml(url: string, marker: string, priority = false, 
     // Background reads stay strictly sequential: running the WebView alongside
     // would spend the shared anime3rb rate budget twice.
     const { html, status } = await rawGetA3rb(url, background);
-    if (good(html)) return html;
-    if (terminal(status)) return null;
+    if (good(html)) return { html, fallback: null, status };
+    if (status === 404 || status === 410) return { html: null, fallback: null, status };
     const viaWv = await fetchHtmlViaWebView(url, marker, priority);
-    // Last resort: hand back the raw body (may still parse) rather than nothing.
-    return viaWv || html;
+    if (good(viaWv)) return { html: viaWv, fallback: null, status };
+    return { html: null, fallback: viaWv || html, status };
   }
-  // User-facing (Play / detail open): hedge. A hung GET used to hold the
-  // WebView back for up to 8s + 20s; now the WebView joins after
-  // DIRECT_HEDGE_MS, or immediately on a challenge.
+  // User-facing (Play / detail open): hedge. The WebView joins after
+  // DIRECT_HEDGE_MS, or immediately on a challenge. Only a genuine miss or a
+  // rate limit stops it — not a raw-layer hard block (see above).
   let raw: { html: string | null; status: number } | null = null;
+  const stopsWebView = (status: number) => status === 404 || status === 410 || status === 429;
   const result = await hedge<string>(
     async () => {
       raw = await rawGetA3rb(url, background);
       return good(raw.html) ? raw.html : null;
     },
-    (signal) => (raw && terminal(raw.status) ? Promise.resolve(null) : fetchHtmlViaWebView(url, marker, priority, 25000, signal)),
+    (signal) => (raw && stopsWebView(raw.status) ? Promise.resolve(null) : fetchHtmlViaWebView(url, marker, priority, 25000, signal)),
     { delayMs: DIRECT_HEDGE_MS },
   );
   const last = raw as { html: string | null; status: number } | null;
-  return result ?? (last && !terminal(last.status) ? last.html : null);
+  const status = last?.status ?? 0;
+  if (result) return { html: result, fallback: null, status };
+  return { html: null, fallback: last && !terminal(status) ? last.html : null, status };
+}
+
+// anime3rb/vid3rb HTML. Ladder: live (raw → WebView) → built-in WARP bypass
+// when the WebView confirmed a firewall ban → Wayback snapshot. Users who
+// aren't banned only ever touch the first rung.
+async function fetchAnime3rbHtml(url: string, marker: string, priority = false, background = false): Promise<string | null> {
+  const good = (h: string | null): h is string => !!h && !looksLikeCfChallenge(h) && (!marker || h.indexOf(marker) >= 0);
+  let host = "";
+  try { host = new URL(url).hostname.toLowerCase(); } catch {}
+  const bypassable = isBypassHost(host);
+  // Wayback only for anime3rb's own pages — vid3rb player tokens expire in
+  // ~40 min, so a snapshot of those is unplayable.
+  const canUseArchive = /(^|\.)anime3rb\.com$/i.test(host);
+
+  // A recently banned user who allowed the bypass gets the tunnel back before
+  // the request, instead of paying a failed live attempt first. No-op for
+  // everyone else.
+  if (bypassable) await bypassEnsureIfRecentlyBlocked().catch(() => {});
+
+  let live = await fetchAnime3rbLive(url, marker, good, priority, background);
+  if (live.html) return live.html;
+  if (live.status === 404 || live.status === 410) return null;
+
+  // The WebView was refused too (the gate is now marked) — this user is
+  // genuinely banned. Offer / start the tunnel; on success retry once through it.
+  if (bypassable && isCfHardBlocked(url) && (await bypassAwaitForBlockedFetch(priority).catch(() => false))) {
+    live = await fetchAnime3rbLive(url, marker, good, priority, background);
+    if (live.html) return live.html;
+  }
+
+  const archived = canUseArchive ? await fetchArchiveHtml(url, good).catch(() => null) : null;
+  return archived ?? live.fallback;
 }
 
 /* ── witanime: direct static-HTML listings & search ──
@@ -2664,9 +2732,15 @@ async function fetchA3rbCatalog(): Promise<string[]> {
 }
 
 async function downloadA3rbCatalog(): Promise<string[]> {
-  const xml = await fetchHtml(
+  // Route through fetchAnime3rbHtml so the Wayback fallback kicks in when the
+  // live host is firewall-blocked: archive.org keeps /storage/sitemaps/
+  // captures that still carry all historical title slugs, which is enough for
+  // search to light up anime beyond the bundled seed.
+  const xml = await fetchAnime3rbHtml(
     `${A3RB_BASE}/storage/sitemaps/titles_sitemap.xml`,
-    A3RB_BASE + "/",
+    "anime3rb.com/titles/",
+    false,
+    true,
   );
   if (!xml) {
     a3rbNextDownloadAt = Date.now() + A3RB_CATALOG_RETRY_MS;
@@ -3201,6 +3275,12 @@ export async function scrapeAnime3rbEpisodeServers(episodeUrl: string): Promise<
     const h = new URL(playerUrl).hostname.toLowerCase();
     if (!h || h.indexOf(".") < 0) return [];
   } catch { return []; }
+  // A Wayback-sourced episode page carries a vid3rb `token=…&expires=…` from
+  // the capture moment; once expired, the /player page still loads but every
+  // quality 403s. Return no anime3rb server in that case so the watch screen's
+  // cross-source fallback (witanime / anime4up) plays the episode instead of
+  // spinning on a dead CDN. Live pages always carry a fresh (future) expiry.
+  if (isVid3rbPlayerUrlExpired(playerUrl)) return [];
   // Expose each free quality as its own native server ("Anime3rb 1080p",
   // "Anime3rb 720p", …), highest first so the user can choose manually. The
   // quality is encoded in a `#vid3rb=<res>` fragment; extractVid3rb resolves

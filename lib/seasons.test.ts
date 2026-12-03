@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { fetchAniListDetail, fetchUpcomingAnimePage, sortUpcomingAnime, formatStartDate } from "./seasons";
+import { fetchAniListDetail, fetchUpcomingAnimePage, sortUpcomingAnime, formatStartDate, upcomingSeason } from "./seasons";
 
 AsyncStorage.getItem = async () => null;
 AsyncStorage.setItem = async () => {};
@@ -85,6 +85,11 @@ globalThis.fetch = (async (input, init) => {
 
 async function main() {
   try {
+    // ── next-season picker: never a season that's already airing ──
+    assert.deepEqual([0, 2, 3, 6, 9, 11].map((m) => { const x = upcomingSeason(new Date(2026, m, 15)); return `${x.season} ${x.year}`; }),
+      ["SPRING 2026", "SPRING 2026", "SUMMER 2026", "FALL 2026", "WINTER 2027", "WINTER 2027"]);
+    assert.match(formatStartDate(1799506800, "time")!, /^\d{1,2}\/1\/2027 · \d{2}:\d{2}$/);
+
     // ── AniList is the primary source ──
     anilist = "up";
     const ani = await fetchUpcomingAnimePage(1, true);

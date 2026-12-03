@@ -7,7 +7,7 @@ import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { fetchUpcomingAnimePage, sortUpcomingAnime, formatStartDate, type CatalogAnime } from "../lib/seasons";
+import { fetchUpcomingAnimePage, sortUpcomingAnime, formatStartDate, upcomingSeason, type CatalogAnime, type UpcomingMode } from "../lib/seasons";
 import { CatalogCard, type CatalogCardData } from "../components/CatalogCard";
 import { C, S, R } from "../lib/theme";
 import { t } from "../lib/i18n";
@@ -16,7 +16,7 @@ import { useOnlineStatus } from "../lib/net";
 import { CardLayoutControl } from "../components/CardLayoutControl";
 import { useCardLayout } from "../lib/cardLayout";
 
-type SortMode = "popular" | "soon";
+type SortMode = UpcomingMode;
 
 const PAD = S.paddingContent;
 const GAP = S.gapRelaxed;
@@ -26,10 +26,33 @@ const DAY = 24 * 60 * 60;
 function badgeFor(item: CatalogAnime): string {
   if (!item.startAt) return t.upcomingSoon;
   // Only an exact day earns a countdown; "2027" / "أكتوبر 2027" stay honest.
-  if (item.startPrecision) return formatStartDate(item.startAt, item.startPrecision) ?? t.upcomingSoon;
-  const days = Math.ceil((item.startAt - Date.now() / 1000) / DAY);
+  if (item.startPrecision === "year" || item.startPrecision === "month") {
+    return formatStartDate(item.startAt, item.startPrecision) ?? t.upcomingSoon;
+  }
+  const secs = item.startAt - Date.now() / 1000;
+  if (item.startPrecision === "time" && secs > 0 && secs < DAY) return t.upcomingToday;
+  const days = Math.ceil(secs / DAY);
   if (days <= 0) return t.upcomingSoon;
+  // Far-off exact dates read better as the date itself than "in 74 days".
+  if (days > 30) return formatStartDate(item.startAt, "day") ?? t.upcomingInDays(days);
   return t.upcomingInDays(days);
+}
+
+// Thin pages happen (the "soonest" view drops year-only titles), and a page
+// that adds nothing never retriggers onEndReached — pull until there's enough
+// to fill the screen or the catalogue ends.
+const MIN_BATCH = 18;
+async function fetchBatch(mode: SortMode, fromPage: number, force: boolean) {
+  let page = fromPage;
+  const items: CatalogAnime[] = [];
+  let hasNext = true;
+  for (let i = 0; i < 4 && hasNext; i++, page++) {
+    const r = await fetchUpcomingAnimePage(page, force, mode);
+    items.push(...r.items);
+    hasNext = r.hasNext;
+    if (items.length >= MIN_BATCH) { page++; break; }
+  }
+  return { items, hasNext, lastPage: page - 1 };
 }
 
 function toCard(item: CatalogAnime): CatalogCardData {
@@ -70,16 +93,19 @@ export default function UpcomingScreen() {
   const hasMoreRef = useRef(true);
   const loadingMoreRef = useRef(false);
   const genRef = useRef(0);
-  // Default to "most popular" — the filter the user asked for.
-  const [sort, setSort] = useState<SortMode>("popular");
+  // Default to next season's lineup: concrete dates, the full slate.
+  const [sort, setSort] = useState<SortMode>("season");
+  const sortRef = useRef<SortMode>("season");
+  const nextSeason = useMemo(() => upcomingSeason(), []);
 
   const load = useCallback(async (force = false) => {
     const gen = ++genRef.current;
+    const mode = sortRef.current;
     try {
-      const result = await fetchUpcomingAnimePage(1, force);
+      const result = await fetchBatch(mode, 1, force);
       if (genRef.current !== gen) return;
       itemsRef.current = result.items;
-      pageRef.current = 1;
+      pageRef.current = result.lastPage;
       hasMoreRef.current = result.hasNext && result.items.length > 0;
       setItems(result.items);
     } catch {
@@ -92,6 +118,16 @@ export default function UpcomingScreen() {
 
   useEffect(() => { void load(); }, [load]);
 
+  const changeSort = useCallback((mode: SortMode) => {
+    if (mode === sortRef.current) return;
+    sortRef.current = mode;
+    setSort(mode);
+    itemsRef.current = null;
+    hasMoreRef.current = true;
+    setItems(null);
+    void load();
+  }, [load]);
+
   const onRefresh = useCallback(() => { setRefreshing(true); void load(true); }, [load]);
 
   const loadMore = useCallback(async () => {
@@ -101,17 +137,16 @@ export default function UpcomingScreen() {
     const gen = genRef.current;
     const nextPage = pageRef.current + 1;
     try {
-      const result = await fetchUpcomingAnimePage(nextPage);
+      const result = await fetchBatch(sortRef.current, nextPage, false);
       if (genRef.current !== gen) return;
       const current = itemsRef.current || [];
       const seen = new Set(current.map((item) => item.id));
       const fresh = result.items.filter((item) => !seen.has(item.id));
       if (fresh.length > 0) {
-        const merged = pageRef.current === nextPage ? [...current, ...fresh] : current;
-        itemsRef.current = merged;
-        setItems(merged);
+        itemsRef.current = [...current, ...fresh];
+        setItems(itemsRef.current);
       }
-      pageRef.current = nextPage;
+      pageRef.current = result.lastPage;
       hasMoreRef.current = result.hasNext;
     } catch {
       // Failed page — keep hasMore so the next scroll retries instead of
@@ -122,7 +157,9 @@ export default function UpcomingScreen() {
     }
   }, []);
 
-  const sorted = useMemo(() => (items ? sortUpcomingAnime(items, sort) : []), [items, sort]);
+  // AniList already returns each view in order; "soonest" still gets the
+  // precision-aware pass so "يناير 2027" lands after 10 January, not before.
+  const sorted = useMemo(() => (items ? (sort === "soon" ? sortUpcomingAnime(items, "soon") : items) : []), [items, sort]);
 
   const openItem = useCallback(
     (c: CatalogCardData) => makeOpener(items ?? [])(c),
@@ -132,12 +169,13 @@ export default function UpcomingScreen() {
   const FilterBar = (
     <View style={s.filterRow}>
       {([
+        { key: "season" as SortMode, label: nextSeason.label, icon: "calendar" as const },
         { key: "popular" as SortMode, label: t.upcomingFilterPopular, icon: "flame" as const },
         { key: "soon" as SortMode, label: t.upcomingFilterSoon, icon: "time" as const },
       ]).map((f) => {
         const active = sort === f.key;
         return (
-          <Pressable key={f.key} onPress={() => setSort(f.key)} style={[s.filterChip, active && s.filterChipActive]}>
+          <Pressable key={f.key} onPress={() => changeSort(f.key)} style={[s.filterChip, active && s.filterChipActive]}>
             {active && (
               <LinearGradient colors={[C.accent, C.violet]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
             )}

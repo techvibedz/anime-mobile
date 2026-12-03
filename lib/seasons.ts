@@ -78,6 +78,7 @@ const SEASON_FIELDS = `
   countryOfOrigin
   isAdult
   startDate { year month day }
+  nextAiringEpisode { airingAt episode }
 `;
 
 const SEASON_QUERY = `query ($season: MediaSeason, $year: Int, $page: Int) {
@@ -159,6 +160,7 @@ const DETAIL_QUERY = `query ($id: Int) {
     seasonYear
     isAdult
     startDate { year month day }
+    nextAiringEpisode { airingAt episode }
     studios(isMain: true) { nodes { name } }
     trailer { id site }
     externalLinks { site url }
@@ -179,7 +181,9 @@ function stripHtml(s: string | null | undefined): string {
     .trim();
 }
 
-export type DatePrecision = "day" | "month" | "year";
+// "time" = AniList's airing schedule knows the exact premiere moment (episode 1
+// airingAt), so startAt is a real timestamp shown in the device's local time.
+export type DatePrecision = "day" | "month" | "year" | "time";
 
 function startPrecisionOf(value: any): DatePrecision | undefined {
   if (!value || typeof value === "string") return undefined; // Kitsu: full date
@@ -196,6 +200,11 @@ const AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "ما
 export function formatStartDate(startAt: number | null, precision?: DatePrecision): string | null {
   if (!startAt) return null;
   const d = new Date(startAt * 1000);
+  if (precision === "time") {
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()} · ${hh}:${mm}`;
+  }
   if (precision === "year") return String(d.getUTCFullYear());
   if (precision === "month") return `${AR_MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   return `${d.getUTCDate()}/${d.getUTCMonth() + 1}/${d.getUTCFullYear()}`;
@@ -210,23 +219,49 @@ function startDateToUnix(value: any): number | null {
   return Math.floor(Date.UTC(year, month - 1, day) / 1000);
 }
 
+/** Announced start + its precision. Episode 1's airing slot beats the
+ *  calendar date (it's the exact moment, and AniList often has it even when
+ *  startDate is still month-only). */
+function premiereOf(m: any): { startAt: number | null; startPrecision?: DatePrecision } {
+  const ep = m?.nextAiringEpisode;
+  if (m?.status === "NOT_YET_RELEASED" && ep?.episode === 1 && typeof ep.airingAt === "number" && ep.airingAt > 0) {
+    return { startAt: ep.airingAt, startPrecision: "time" };
+  }
+  return { startAt: startDateToUnix(m?.startDate), startPrecision: startPrecisionOf(m?.startDate) };
+}
+
+/** POST to AniList, riding out its 30 req/min limit. The app fires many
+ *  AniList calls at launch (rails, daily pick, taste…); a 429 here used to drop
+ *  Upcoming to a ~20-title Kitsu fallback and leave detail pages blank. Waits
+ *  for Retry-After (capped) and retries; other failures return as-is. */
+export async function anilistPost(query: string, variables: Record<string, unknown>, attempts = 3): Promise<Response | null> {
+  for (let i = 0; i < attempts; i++) {
+    const res = await fetch(ANILIST_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query, variables }),
+    }).catch(() => null);
+    if (!res || res.status !== 429 || i === attempts - 1) return res;
+    const retryAfter = Number(res.headers?.get?.("Retry-After"));
+    const waitMs = Math.min(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2000 * (i + 1), 8000);
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  return null;
+}
+
 const detailCache = new Map<number, AniListDetail>();
 
 export async function fetchAniListDetail(id: number, kitsuId?: number): Promise<AniListDetail | null> {
   if (!id && !kitsuId) return null;
   const cached = detailCache.get(id);
   if (cached) return cached;
-  const res = id > 0 ? await fetch(ANILIST_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query: DETAIL_QUERY, variables: { id } }),
-  }).catch(() => null) : null;
+  const res = id > 0 ? await anilistPost(DETAIL_QUERY, { id }) : null;
   if (!res?.ok) return fetchKitsuDetail(kitsuId || -id, id);
   const json = await res.json().catch(() => null);
   const m = json?.data?.Media;
   if (!m) return fetchKitsuDetail(kitsuId || -id, id);
 
-  const startAt = startDateToUnix(m.startDate);
+  const { startAt, startPrecision } = premiereOf(m);
   const relations: AniRelation[] = (m.relations?.edges || [])
     .filter((e: any) => e?.node && e.node.type === "ANIME" && !e.node.isAdult)
     .map((e: any) => ({
@@ -254,7 +289,7 @@ export async function fetchAniListDetail(id: number, kitsuId?: number): Promise<
     season: m.season || null,
     seasonYear: m.seasonYear || null,
     startAt,
-    startPrecision: startPrecisionOf(m.startDate),
+    startPrecision,
     studios: (m.studios?.nodes || []).map((n: any) => n?.name).filter(Boolean),
     trailerYoutube: m.trailer?.site === "youtube" && m.trailer?.id ? m.trailer.id : null,
     externalLinks: (m.externalLinks || []).map((l: any) => ({ site: l?.site || "", url: l?.url || "" })).filter((l: AniLink) => l.url),
@@ -338,19 +373,14 @@ function toCatalogAnime(m: any): CatalogAnime {
     episodes: typeof m.episodes === "number" ? m.episodes : null,
     genres: Array.isArray(m.genres) ? m.genres : [],
     status: m.status || null,
-    startAt: startDateToUnix(m.startDate),
-    startPrecision: startPrecisionOf(m.startDate),
+    ...premiereOf(m),
     popularity: typeof m.popularity === "number" ? m.popularity : 0,
   };
 }
 
 async function fetchPage(query: string, variables: Record<string, unknown>): Promise<{ items: any[]; hasNext: boolean }> {
-  const res = await fetch(ANILIST_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!res.ok) return { items: [], hasNext: false };
+  const res = await anilistPost(query, variables);
+  if (!res?.ok) return { items: [], hasNext: false };
   const json = await res.json();
   const p = json?.data?.Page;
   return { items: p?.media || [], hasNext: !!p?.pageInfo?.hasNextPage };
@@ -452,48 +482,97 @@ async function fetchKitsuUpcomingPage(page: number): Promise<{ items: CatalogAni
   return { items: out, hasNext: !!json.links?.next };
 }
 
-// Announced, not-yet-released anime in AniList popularity order. AniList has
-// hundreds of these with full metadata; Kitsu's feed only carries ~99 (incl.
-// Western/game titles) and its offset paging repeats page 1, so it is now only
-// the fallback for a failed first page.
-const UPCOMING_QUERY = `query ($page: Int) {
+export type UpcomingMode = "season" | "popular" | "soon";
+
+// Three server-side views of AniList's announced catalogue (JP-only and
+// non-adult at the API level, so pages aren't emptied by client filtering):
+//   season  — next season's full lineup (exact premiere slots for most titles)
+//   popular — every announced title, most-anticipated first
+//   soon    — dated titles in release order. This MUST be sorted by AniList:
+//             re-sorting the popular pages client-side only ever showed the
+//             big names and missed everything premiering next week.
+// Kitsu's feed (~99 titles incl. Western/game shows, repeating offsets) is only
+// a page-1 fallback when AniList is unreachable.
+const UPCOMING_FILTER = "type: ANIME, isAdult: false, countryOfOrigin: \"JP\", format_not_in: [MUSIC]";
+const UPCOMING_QUERIES: Record<UpcomingMode, string> = {
+  season: `query ($page: Int, $season: MediaSeason, $year: Int) {
   Page(page: $page, perPage: 50) {
     pageInfo { hasNextPage }
-    media(type: ANIME, status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: false) {
+    media(${UPCOMING_FILTER}, season: $season, seasonYear: $year, status_not: FINISHED, sort: [POPULARITY_DESC]) {
       ${SEASON_FIELDS}
     }
   }
-}`;
+}`,
+  popular: `query ($page: Int) {
+  Page(page: $page, perPage: 50) {
+    pageInfo { hasNextPage }
+    media(${UPCOMING_FILTER}, status: NOT_YET_RELEASED, sort: [POPULARITY_DESC]) {
+      ${SEASON_FIELDS}
+    }
+  }
+}`,
+  soon: `query ($page: Int, $after: FuzzyDateInt) {
+  Page(page: $page, perPage: 50) {
+    pageInfo { hasNextPage }
+    media(${UPCOMING_FILTER}, status: NOT_YET_RELEASED, startDate_greater: $after, popularity_greater: 150, sort: [START_DATE, POPULARITY_DESC]) {
+      ${SEASON_FIELDS}
+    }
+  }
+}`,
+};
 
-async function fetchAniListUpcomingPage(page: number): Promise<{ items: CatalogAnime[]; hasNext: boolean }> {
-  const res = await fetch(ANILIST_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ query: UPCOMING_QUERY, variables: { page } }),
-  }).catch(() => null);
+/** The next season that hasn't started yet (Oct–Dec → Winter next year,
+ *  Jan–Mar → Spring, Apr–Jun → Summer, Jul–Sep → Fall). */
+export function upcomingSeason(date = new Date()): SeasonOption {
+  const m = date.getMonth();
+  const y = date.getFullYear();
+  const season: Season = m <= 2 ? "SPRING" : m <= 5 ? "SUMMER" : m <= 8 ? "FALL" : "WINTER";
+  const year = season === "WINTER" ? y + 1 : y;
+  return { season, year, label: `${SEASON_LABEL_AR[season]} ${year}` };
+}
+
+function fuzzyToday(date = new Date()): number {
+  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+}
+
+function upcomingVars(mode: UpcomingMode, page: number): Record<string, unknown> {
+  if (mode === "season") {
+    const { season, year } = upcomingSeason();
+    return { page, season, year };
+  }
+  if (mode === "soon") return { page, after: fuzzyToday() - 1 };
+  return { page };
+}
+
+async function fetchAniListUpcomingPage(page: number, mode: UpcomingMode = "popular"): Promise<{ items: CatalogAnime[]; hasNext: boolean }> {
+  const res = await anilistPost(UPCOMING_QUERIES[mode], upcomingVars(mode, page));
   if (!res?.ok) throw new Error(`upcoming page ${page}: HTTP ${res?.status ?? "network"}`);
   const p = (await res.json().catch(() => null))?.data?.Page;
   if (!p) throw new Error(`upcoming page ${page}: bad response`);
-  return {
-    items: (p.media || []).filter(isAcceptable).map(toCatalogAnime),
-    hasNext: !!p.pageInfo?.hasNextPage,
-  };
+  let items: CatalogAnime[] = (p.media || []).filter(isAcceptable).map(toCatalogAnime);
+  // "Soonest" is about dates people can plan around: a bare "2027" isn't one
+  // (AniList files year-only titles at 2027-00-00, ahead of real January dates).
+  if (mode === "soon") items = items.filter((i) => i.startAt && i.startPrecision !== "year");
+  return { items, hasNext: !!p.pageInfo?.hasNextPage };
 }
 
-// v2+: AniList-sourced pages (v1 held Kitsu pages with different ids/ordering).
-const UPCOMING_CACHE_PREFIX = "@upcoming_pages_v3:"; // v3: + startPrecision
+// v4: per-mode pages + exact premiere times (v3 pages could hold a cached
+// 6-hour Kitsu fallback, the "only a few titles" bug).
+const UPCOMING_CACHE_PREFIX = "@upcoming_pages_v4:";
+const UPCOMING_TTL = 3 * 60 * 60 * 1000; // announcements move fast
 
-/** One page of announced, not-yet-released anime in popularity order. Throws
+/** One page of announced, not-yet-released anime for the given view. Throws
  *  when the page can't be fetched so the caller keeps pagination alive and can
  *  retry on the next scroll instead of ending the list. */
-export async function fetchUpcomingAnimePage(page: number, force = false): Promise<{ items: CatalogAnime[]; hasNext: boolean }> {
+export async function fetchUpcomingAnimePage(page: number, force = false, mode: UpcomingMode = "popular"): Promise<{ items: CatalogAnime[]; hasNext: boolean }> {
   const safePage = Math.max(1, Math.floor(page));
+  const key = `${UPCOMING_CACHE_PREFIX}${mode}:${mode === "season" ? upcomingSeason().label + ":" : ""}${safePage}`;
   if (!force) {
     try {
-      const raw = await AsyncStorage.getItem(UPCOMING_CACHE_PREFIX + safePage);
+      const raw = await AsyncStorage.getItem(key);
       if (raw) {
         const parsed: { ts: number; items: CatalogAnime[]; hasNext: boolean } = JSON.parse(raw);
-        if (Date.now() - parsed.ts < TTL && Array.isArray(parsed.items)) {
+        if (Date.now() - parsed.ts < UPCOMING_TTL && Array.isArray(parsed.items)) {
           return { items: parsed.items, hasNext: parsed.hasNext };
         }
       }
@@ -501,15 +580,17 @@ export async function fetchUpcomingAnimePage(page: number, force = false): Promi
   }
   let result: { items: CatalogAnime[]; hasNext: boolean };
   try {
-    result = await fetchAniListUpcomingPage(safePage);
+    result = await fetchAniListUpcomingPage(safePage, mode);
   } catch (e) {
     // Later pages rethrow so the screen retries on the next scroll; mixing a
     // Kitsu page into an AniList list would duplicate/skip titles.
-    if (safePage !== 1) throw e;
-    result = await fetchKitsuUpcomingPage(1);
+    if (safePage !== 1 || mode !== "popular") throw e;
+    // Fallback is shown but NEVER cached — the next open retries AniList
+    // instead of pinning the short Kitsu list for hours.
+    return fetchKitsuUpcomingPage(1);
   }
-  if (result.items.length > 0) {
-    try { await AsyncStorage.setItem(UPCOMING_CACHE_PREFIX + safePage, JSON.stringify({ ts: Date.now(), ...result })); } catch {}
+  if (result.items.length > 0 || !result.hasNext) {
+    try { await AsyncStorage.setItem(key, JSON.stringify({ ts: Date.now(), ...result })); } catch {}
   }
   return result;
 }

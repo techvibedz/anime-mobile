@@ -457,7 +457,8 @@ export const ar = {
   upcomingTitle: "أنميات قادمة",
   upcomingSub: "أبرز الأنميات المنتظرة التي ستتوفّر في مصادرنا فور صدورها.",
   upcomingSoon: "قريبًا",
-  upcomingFilterPopular: "الأكثر شعبية",
+  upcomingToday: "اليوم",
+  upcomingFilterPopular: "الأكثر انتظارًا",
   upcomingFilterSoon: "الأقرب صدورًا",
   upcomingInDays: (n: number) => (n === 1 ? "بعد يوم" : n === 2 ? "بعد يومين" : n <= 10 ? `بعد ${n} أيام` : `بعد ${n} يومًا`),
 

@@ -20,6 +20,9 @@ globalThis.fetch = (async (input, init) => {
       { ...base, id: 1, title: { romaji: "Year Only" }, popularity: 900, countryOfOrigin: "JP", startDate: { year: 2027, month: null, day: null } },
       { ...base, id: 2, title: { romaji: "Exact Day" }, popularity: 100, countryOfOrigin: "JP", startDate: { year: 2027, month: 3, day: 10 } },
       { ...base, id: 3, title: { romaji: "Not Japanese" }, popularity: 999, countryOfOrigin: "CN", startDate: { year: 2027, month: 1, day: 1 } },
+      { ...base, id: 4, title: { romaji: "Ecchi Show" }, genres: ["Comedy", "Ecchi"], popularity: 800, countryOfOrigin: "JP", startDate: { year: 2027, month: 1, day: 1 } },
+      { ...base, id: 5, title: { romaji: "Nudity Show" }, tags: [{ name: "Nudity", rank: 80, isAdult: false }], popularity: 700, countryOfOrigin: "JP", startDate: { year: 2027, month: 1, day: 1 } },
+      { ...base, id: 6, title: { romaji: "Adult Tag Show" }, tags: [{ name: "Something", rank: 70, isAdult: true }], popularity: 600, countryOfOrigin: "JP", startDate: { year: 2027, month: 1, day: 1 } },
     ] } } }), { status: 200 });
   }
   if (url.includes("anilist.co")) return new Response("", { status: 403 });
@@ -94,7 +97,7 @@ async function main() {
     anilist = "up";
     const ani = await fetchUpcomingAnimePage(1, true);
     assert.equal(ani.hasNext, true);
-    assert.deepEqual(ani.items.map((i) => i.title), ["Year Only", "Exact Day"], "non-JP titles are dropped");
+    assert.deepEqual(ani.items.map((i) => i.title), ["Year Only", "Exact Day"], "non-JP and 18+ titles are dropped");
     assert.equal(ani.items[0].startPrecision, "year");
     assert.equal(ani.items[1].startPrecision, undefined, "an exact day carries no precision flag");
     assert.equal(formatStartDate(ani.items[0].startAt, "year"), "2027");

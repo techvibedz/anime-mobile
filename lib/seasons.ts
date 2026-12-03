@@ -493,13 +493,28 @@ export type UpcomingMode = "season" | "popular" | "soon";
 //             big names and missed everything premiering next week.
 // Kitsu's feed (~99 titles incl. Western/game shows, repeating offsets) is only
 // a page-1 fallback when AniList is unreachable.
-const UPCOMING_FILTER = "type: ANIME, isAdult: false, countryOfOrigin: \"JP\", format_not_in: [MUSIC]";
+const UPCOMING_FILTER = "type: ANIME, isAdult: false, countryOfOrigin: \"JP\", format_not_in: [MUSIC], genre_not_in: [\"Hentai\", \"Ecchi\"]";
+const UPCOMING_FIELDS = `${SEASON_FIELDS}
+  tags { name rank isAdult }`;
+
+// 18+ guard for the upcoming list, beyond AniList's isAdult flag (which only
+// marks outright hentai): ecchi, prominent nudity, or any strongly-ranked
+// adult tag. Silent — filtered titles simply don't appear.
+const EXPLICIT_TAG = /^(nudity|sexual content|erotic|incest|rape|sexual abuse|ero guro|masturbation|cunnilingus|fellatio)$/i;
+function isExplicit(m: any): boolean {
+  if (Array.isArray(m?.genres) && m.genres.some((g: string) => g === "Ecchi" || g === "Hentai")) return true;
+  return Array.isArray(m?.tags) && m.tags.some((t: any) => {
+    const rank = Number(t?.rank) || 0;
+    if (t?.isAdult && rank >= 50) return true;
+    return EXPLICIT_TAG.test(String(t?.name || "")) && rank >= 50;
+  });
+}
 const UPCOMING_QUERIES: Record<UpcomingMode, string> = {
   season: `query ($page: Int, $season: MediaSeason, $year: Int) {
   Page(page: $page, perPage: 50) {
     pageInfo { hasNextPage }
     media(${UPCOMING_FILTER}, season: $season, seasonYear: $year, status_not: FINISHED, sort: [POPULARITY_DESC]) {
-      ${SEASON_FIELDS}
+      ${UPCOMING_FIELDS}
     }
   }
 }`,
@@ -507,7 +522,7 @@ const UPCOMING_QUERIES: Record<UpcomingMode, string> = {
   Page(page: $page, perPage: 50) {
     pageInfo { hasNextPage }
     media(${UPCOMING_FILTER}, status: NOT_YET_RELEASED, sort: [POPULARITY_DESC]) {
-      ${SEASON_FIELDS}
+      ${UPCOMING_FIELDS}
     }
   }
 }`,
@@ -515,7 +530,7 @@ const UPCOMING_QUERIES: Record<UpcomingMode, string> = {
   Page(page: $page, perPage: 50) {
     pageInfo { hasNextPage }
     media(${UPCOMING_FILTER}, status: NOT_YET_RELEASED, startDate_greater: $after, popularity_greater: 150, sort: [START_DATE, POPULARITY_DESC]) {
-      ${SEASON_FIELDS}
+      ${UPCOMING_FIELDS}
     }
   }
 }`,
@@ -549,7 +564,7 @@ async function fetchAniListUpcomingPage(page: number, mode: UpcomingMode = "popu
   if (!res?.ok) throw new Error(`upcoming page ${page}: HTTP ${res?.status ?? "network"}`);
   const p = (await res.json().catch(() => null))?.data?.Page;
   if (!p) throw new Error(`upcoming page ${page}: bad response`);
-  let items: CatalogAnime[] = (p.media || []).filter(isAcceptable).map(toCatalogAnime);
+  let items: CatalogAnime[] = (p.media || []).filter((m: any) => isAcceptable(m) && !isExplicit(m)).map(toCatalogAnime);
   // "Soonest" is about dates people can plan around: a bare "2027" isn't one
   // (AniList files year-only titles at 2027-00-00, ahead of real January dates).
   if (mode === "soon") items = items.filter((i) => i.startAt && i.startPrecision !== "year");
@@ -558,7 +573,7 @@ async function fetchAniListUpcomingPage(page: number, mode: UpcomingMode = "popu
 
 // v4: per-mode pages + exact premiere times (v3 pages could hold a cached
 // 6-hour Kitsu fallback, the "only a few titles" bug).
-const UPCOMING_CACHE_PREFIX = "@upcoming_pages_v4:";
+const UPCOMING_CACHE_PREFIX = "@upcoming_pages_v5:"; // v5: 18+ filter (drop cached unfiltered pages)
 const UPCOMING_TTL = 3 * 60 * 60 * 1000; // announcements move fast
 
 /** One page of announced, not-yet-released anime for the given view. Throws

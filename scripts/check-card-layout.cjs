@@ -137,6 +137,7 @@ const theme = loadUi("lib/theme.ts", {});
     "react-native": native,
     "expo-image": { Image: "Image" },
     "expo-linear-gradient": { LinearGradient: "Gradient" },
+    "./LogoLoader": { LogoLoader: "LogoLoader" },
     "@expo/vector-icons": { Ionicons: "Icon" },
     "../lib/theme": theme,
     "../lib/img": { posterUrl: uri => uri },

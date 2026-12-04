@@ -4,13 +4,13 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  ActivityIndicator,
   Pressable,
   TextInput,
   KeyboardAvoidingView,
   Platform,
   Alert,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -151,7 +151,7 @@ export default function ChatScreen() {
         >
           {!loaded ? (
             <View style={s.loadingWrap}>
-              <ActivityIndicator size="large" color={C.accent} />
+              <LogoLoader size="large" color={C.accent} />
             </View>
           ) : !thread ? (
             <View style={s.emptyWrap}>
@@ -234,7 +234,7 @@ export default function ChatScreen() {
               ]}
             >
               {sendingPhoto ? (
-                <ActivityIndicator size="small" color={C.mint} />
+                <LogoLoader size="small" color={C.mint} />
               ) : (
                 <Ionicons name="camera-outline" size={23} color={C.mint} />
               )}
@@ -251,7 +251,7 @@ export default function ChatScreen() {
               ]}
             >
               {sending ? (
-                <ActivityIndicator size="small" color={C.mint} />
+                <LogoLoader size="small" color={C.mint} />
               ) : (
                 <Ionicons name="send" size={23} color={C.mint} />
               )}

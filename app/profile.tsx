@@ -6,11 +6,11 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -281,7 +281,7 @@ export default function ProfileScreen() {
                   disabled={saving}
                 >
                   {saving ? (
-                    <ActivityIndicator size="small" color={C.textOnAccent} />
+                    <LogoLoader size="small" color={C.textOnAccent} />
                   ) : (
                     <Ionicons name="checkmark" size={17} color={C.textOnAccent} />
                   )}

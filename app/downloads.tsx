@@ -4,8 +4,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  View, Text, FlatList, Pressable, StyleSheet, Alert, ActivityIndicator,
+  View,
+  Text,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Alert,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -64,7 +70,7 @@ export default function DownloadsScreen() {
       <ScreenHeader title={t.downloadsTitle} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
           data={items}
@@ -128,7 +134,7 @@ function DownloadRow({
           ) : failed ? (
             <Ionicons name="refresh" size={16} color="#fff" />
           ) : (
-            <ActivityIndicator size="small" color="#fff" />
+            <LogoLoader size="small" color="#fff" />
           )}
         </View>
       </View>

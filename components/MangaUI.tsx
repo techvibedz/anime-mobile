@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { M, MT, MANGA_FILL } from "../lib/manga/design";
@@ -97,7 +98,7 @@ export function MangaState({ icon, variant = "empty", title, message, primary, d
 }) {
   return <View style={s.state}>
     <View style={[s.stateIcon, dark && { borderColor: M.nightLine, backgroundColor: M.nightPanel }]}>
-      {variant === "loading" ? <ActivityIndicator color={dark ? M.nightAccent : M.accent} /> : <Ionicons name={icon} size={30} color={dark ? M.nightAccent : M.accent} />}
+      {variant === "loading" ? <LogoLoader color={dark ? M.nightAccent : M.accent} /> : <Ionicons name={icon} size={30} color={dark ? M.nightAccent : M.accent} />}
     </View>
     <Text style={[s.stateTitle, dark && { color: M.white }]}>{title}</Text>
     {message && <Text style={[s.stateMessage, dark && { color: M.nightMuted }]}>{message}</Text>}

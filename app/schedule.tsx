@@ -17,9 +17,9 @@ import {
   Pressable,
   FlatList,
   RefreshControl,
-  ActivityIndicator,
   StyleSheet,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -114,7 +114,7 @@ export default function ScheduleScreen() {
 
       {loading ? (
         <View style={s.center}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
         </View>
       ) : days.length === 0 ? (
         <View style={s.center}>

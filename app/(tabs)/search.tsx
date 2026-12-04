@@ -8,13 +8,13 @@ import {
   TextInput,
   Pressable,
   FlatList,
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Animated,
   Easing,
   useWindowDimensions,
 } from "react-native";
+import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -82,6 +82,7 @@ function SkeletonGrid({ width, layout }: { width: number; layout: CardLayout }) 
           <Animated.View style={[ss.skeletonCard, { width, height: layout === "list" ? 150 : width * 1.5, opacity: pulse }]} />
         </View>
       ))}
+      <LoaderOverlay top={90} />
     </View>
   );
 }
@@ -448,7 +449,7 @@ export default function SearchScreen() {
         <Glass radius={R.pill} style={[ss.searchBar, searching && ss.searchBarActive]}>
           <View style={[ss.searchIcon, searching && ss.searchIconActive]}>
             {searching ? (
-              <ActivityIndicator size="small" color={C.accent} />
+              <LogoLoader size="small" color={C.accent} />
             ) : (
               <Ionicons name="search" size={18} color={C.accent} />
             )}
@@ -552,7 +553,7 @@ export default function SearchScreen() {
           ListHeaderComponent={showingSearch ? (
             <Text style={ss.resultsLabel}>{t.searchResultsFor(query.trim())}</Text>
           ) : null}
-          ListFooterComponent={loadingMore ? <ActivityIndicator color={C.accent} style={{ paddingVertical: 20 }} /> : null}
+          ListFooterComponent={loadingMore ? <LogoLoader color={C.accent} style={{ paddingVertical: 20 }} /> : null}
           renderItem={renderResult}
         />
       ) : (

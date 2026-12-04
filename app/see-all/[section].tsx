@@ -5,12 +5,12 @@ import {
   Text,
   Pressable,
   FlatList,
-  ActivityIndicator,
   RefreshControl,
   StyleSheet,
   Modal,
   ScrollView,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -284,7 +284,7 @@ export default function SeeAllScreen() {
         }
         ListHeaderComponent={<Text style={s.resultCount}>{isEpisodeType ? t.episodeCount(items.length) : t.scheduleCount(items.length)}</Text>}
         ListFooterComponent={loadingMore
-          ? <ActivityIndicator color={C.accent} style={{ paddingVertical: 20 }} />
+          ? <LogoLoader color={C.accent} style={{ paddingVertical: 20 }} />
           : isPaginated && hasNext && items.length > 0
             // onEndReached won't re-fire if a cycle added nothing while the
             // user sits at the bottom; this keeps the list from dead-ending.

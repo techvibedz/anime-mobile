@@ -3,7 +3,8 @@
 // lib/manga/cloud. A user row expands inline to their titles, newest first.
 
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, FlatList, ActivityIndicator, RefreshControl, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, RefreshControl, StyleSheet } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { fetchAdminMangaSummary, fetchAdminUserManga, type AdminMangaEntry, type AdminMangaSummary } from "../lib/adminManga";
@@ -58,7 +59,7 @@ export function AdminMangaTab({ users, bottomPad }: { users: UsageRow[]; bottomP
         </View>
       )}
       ListEmptyComponent={summary === null
-        ? <ActivityIndicator color={C.accent} style={{ marginTop: 40 }} />
+        ? <LogoLoader color={C.accent} style={{ marginTop: 40 }} />
         : (
           <View style={st.empty}>
             <Ionicons name="book-outline" size={30} color={C.textMuted} />
@@ -96,7 +97,7 @@ const ReaderRow = memo(function ReaderRow({ item, open, onToggle }: { item: Row;
       </Pressable>
       {open && (
         entries === null
-          ? <ActivityIndicator color={C.accent} style={{ marginVertical: 14 }} />
+          ? <LogoLoader color={C.accent} style={{ marginVertical: 14 }} />
           : entries.map((e) => <MangaLine key={e.key} e={e} />)
       )}
     </View>

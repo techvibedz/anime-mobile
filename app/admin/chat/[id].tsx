@@ -4,13 +4,13 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  ActivityIndicator,
   Pressable,
   TextInput,
   KeyboardAvoidingView,
   Platform,
   Alert,
 } from "react-native";
+import { LogoLoader } from "../../../components/LogoLoader";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import { router, useLocalSearchParams } from "expo-router";
@@ -238,7 +238,7 @@ export default function AdminChatThreadScreen() {
         >
           {!loaded ? (
             <View style={s.loadingWrap}>
-              <ActivityIndicator size="large" color={C.accent} />
+              <LogoLoader size="large" color={C.accent} />
             </View>
           ) : (
             <View style={s.bubbleList}>
@@ -313,7 +313,7 @@ export default function AdminChatThreadScreen() {
             ]}
           >
             {sendingPhoto ? (
-              <ActivityIndicator size="small" color={C.mint} />
+              <LogoLoader size="small" color={C.mint} />
             ) : (
               <Ionicons name="camera-outline" size={23} color={C.mint} />
             )}
@@ -330,7 +330,7 @@ export default function AdminChatThreadScreen() {
             ]}
           >
             {sending ? (
-              <ActivityIndicator size="small" color={C.mint} />
+              <LogoLoader size="small" color={C.mint} />
             ) : (
               <Ionicons name="send" size={23} color={C.mint} />
             )}

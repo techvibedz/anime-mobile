@@ -16,7 +16,8 @@
 // AA, RTL right-aligned Arabic title (Cairo). One vocabulary, one feel.
 
 import { memo, useState, type ReactNode } from "react";
-import { View, Text, Pressable, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
@@ -192,7 +193,7 @@ export const PosterCard = memo(function PosterCard({
 
         {loading && (
           <View style={s.loadingOverlay} pointerEvents="none">
-            <ActivityIndicator color="#fff" />
+            <LogoLoader color="#fff" />
           </View>
         )}
       </View>

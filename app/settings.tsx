@@ -7,8 +7,8 @@ import {
   StyleSheet,
   Switch,
   Alert,
-  ActivityIndicator,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { useFocusEffect, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -330,7 +330,7 @@ export default function SettingsScreen() {
                 title={t.settingsTestNotif}
                 desc={testing ? t.testNotifSending : t.settingsTestNotifDesc}
                 onPress={onSendTest}
-                right={testing ? <ActivityIndicator size="small" color={C.accent} /> : undefined}
+                right={testing ? <LogoLoader size="small" color={C.accent} /> : undefined}
               />
             </>
           )}
@@ -435,7 +435,7 @@ export default function SettingsScreen() {
             title={t.settingsCheckUpdate}
             desc={`${t.settingsVersion} ${version}`}
             onPress={onCheckUpdate}
-            right={checking ? <ActivityIndicator size="small" color={C.accent} /> : undefined}
+            right={checking ? <LogoLoader size="small" color={C.accent} /> : undefined}
           />
         </View>
 
@@ -462,7 +462,7 @@ export default function SettingsScreen() {
                 title={t.adminCheckOta}
                 desc={t.adminCheckOtaDesc}
                 onPress={onAdminCheckOta}
-                right={adminChecking ? <ActivityIndicator size="small" color={C.accent} /> : undefined}
+                right={adminChecking ? <LogoLoader size="small" color={C.accent} /> : undefined}
               />
               <Divider />
               <ActionRow

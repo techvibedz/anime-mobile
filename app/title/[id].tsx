@@ -7,8 +7,14 @@ import { noteScrollActivity } from "../../lib/scrollIdle";
 
 import { useEffect, useState, useCallback } from "react";
 import {
-  View, Text, ScrollView, Pressable, StyleSheet, Linking, ActivityIndicator,
+  View,
+  Text,
+  ScrollView,
+  Pressable,
+  StyleSheet,
+  Linking,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -193,7 +199,7 @@ export default function TitleDetailScreen() {
           </View>
 
           {loading && !data ? (
-            <ActivityIndicator color={C.accent} style={{ marginTop: 28 }} />
+            <LogoLoader color={C.accent} style={{ marginTop: 28 }} />
           ) : null}
 
           {/* Synopsis (translated to Arabic) */}
@@ -202,7 +208,7 @@ export default function TitleDetailScreen() {
               <Text style={ss.sectionTitle}>{t.titleStory}</Text>
               {synopsisAr === null ? (
                 <View style={ss.translating}>
-                  <ActivityIndicator size="small" color={C.accent} />
+                  <LogoLoader size="small" color={C.accent} />
                   <Text style={ss.translatingText}>{t.translating}</Text>
                 </View>
               ) : (
@@ -222,7 +228,7 @@ export default function TitleDetailScreen() {
               <Text style={ss.sectionTitle}>{t.titleSeriesStory}</Text>
               {seriesAr === null ? (
                 <View style={ss.translating}>
-                  <ActivityIndicator size="small" color={C.accent} />
+                  <LogoLoader size="small" color={C.accent} />
                   <Text style={ss.translatingText}>{t.translating}</Text>
                 </View>
               ) : (

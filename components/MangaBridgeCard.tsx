@@ -7,7 +7,8 @@
 
 import { Glass } from "./Glass";
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import * as ScreenOrientation from "expo-screen-orientation";
 import { C, R } from "../lib/theme";
@@ -92,7 +93,7 @@ export function MangaBridgeCard({
           {msg ? <Text style={ss.msg} numberOfLines={2}>{msg}</Text> : null}
         </View>
         <Pressable onPress={open} disabled={opening} style={ss.readBtn} accessibilityRole="button">
-          {opening ? <ActivityIndicator size="small" color={C.textOnAccent} /> : <Ionicons name="book" size={14} color={C.textOnAccent} />}
+          {opening ? <LogoLoader size="small" color={C.textOnAccent} /> : <Ionicons name="book" size={14} color={C.textOnAccent} />}
           <Text style={ss.readBtnText}>{t.bridgeRead}</Text>
         </Pressable>
       </View>
@@ -154,20 +155,20 @@ export function MangaBridgeCard({
             accessibilityLabel={t.bridgeChapterPlaceholder}
           />
           <Pressable onPress={submit} style={ss.sendBtn} disabled={sending} accessibilityRole="button">
-            {sending ? <ActivityIndicator size="small" color={C.textOnAccent} /> : <Text style={ss.sendText}>{t.bridgeSend}</Text>}
+            {sending ? <LogoLoader size="small" color={C.textOnAccent} /> : <Text style={ss.sendText}>{t.bridgeSend}</Text>}
           </Pressable>
         </View>
       ) : (
         <View style={ss.actions}>
           {canRead && (
             <Pressable onPress={open} disabled={opening} style={({ pressed }) => [ss.readBtn, ss.readBtnMain, pressed && { opacity: 0.85 }]} accessibilityRole="button">
-              {opening ? <ActivityIndicator size="small" color={C.textOnAccent} /> : <Ionicons name="book" size={14} color={C.textOnAccent} />}
+              {opening ? <LogoLoader size="small" color={C.textOnAccent} /> : <Ionicons name="book" size={14} color={C.textOnAccent} />}
               <Text style={ss.readBtnText} numberOfLines={1}>{opening ? t.bridgeSearching : t.bridgeReadFrom(view.continueChapter!)}</Text>
             </Pressable>
           )}
           {view.coversAll && (
             <Pressable onPress={open} disabled={opening} style={({ pressed }) => [ss.readBtn, ss.readBtnMain, pressed && { opacity: 0.85 }]} accessibilityRole="button">
-              {opening ? <ActivityIndicator size="small" color={C.textOnAccent} /> : <Ionicons name="book" size={14} color={C.textOnAccent} />}
+              {opening ? <LogoLoader size="small" color={C.textOnAccent} /> : <Ionicons name="book" size={14} color={C.textOnAccent} />}
               <Text style={ss.readBtnText} numberOfLines={1}>{opening ? t.bridgeSearching : t.bridgeOpenManga}</Text>
             </Pressable>
           )}

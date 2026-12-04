@@ -6,7 +6,8 @@
 // a card opens the full article in-app (app/news/[id].tsx).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, Pressable, FlatList, RefreshControl, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, RefreshControl, StyleSheet } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -99,7 +100,7 @@ export default function NewsScreen() {
       <ScreenHeader title={t.newsTitle} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
           data={items}
@@ -118,7 +119,7 @@ export default function NewsScreen() {
           }
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}
           ListFooterComponent={
-            loadingMore ? <View style={s.footer}><ActivityIndicator color={C.accent} /></View> : null
+            loadingMore ? <View style={s.footer}><LogoLoader color={C.accent} /></View> : null
           }
           renderItem={({ item }) => <NewsCard item={item} onPress={openArticle} />}
         />

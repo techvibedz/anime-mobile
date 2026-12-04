@@ -3,7 +3,6 @@ import {
   View,
   Text,
   Pressable,
-  ActivityIndicator,
   ScrollView,
   TextInput,
   StyleSheet,
@@ -14,6 +13,7 @@ import {
   Easing,
   Share,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { VideoView, useVideoPlayer, isPictureInPictureSupported } from "expo-video";
 import { LinearGradient } from "expo-linear-gradient";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
@@ -426,6 +426,9 @@ export default function WatchScreen() {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [resumeMs, setResumeMs] = useState(0);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // True while the chrome must stay up (paused, or mid-scrub) — the auto-hide
+  // timer used to yank the controls away 4s after a pause.
+  const hideBlockRef = useRef(false);
   const progressTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Self-heal bookkeeping: re-resolve attempts per server index, and a
   // position (ms) to seek to once the re-resolved source starts playing.
@@ -1071,7 +1074,10 @@ export default function WatchScreen() {
 
   const scheduleHide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => setControlsVisible(false), 4000);
+    hideTimer.current = setTimeout(() => {
+      if (hideBlockRef.current) return;
+      setControlsVisible(false);
+    }, 4000);
   }, []);
 
   const showControls = useCallback(() => {
@@ -1797,11 +1803,19 @@ export default function WatchScreen() {
     void prefetchStream(warmPickUrl.videoUrl, getIframeUrl(warmPickUrl.server), warmPickUrl.server.provider);
   }, [warmPickUrl?.videoUrl]);
 
+  // Reflect a programmatic seek on the bar now instead of on the next poll.
+  const syncSeekUi = useCallback((tt: number) => {
+    try {
+      const d = player?.duration || 0;
+      if (d > 0) { setCurrentTime(tt); setSeekValue(Math.max(0, Math.min(1, tt / d))); }
+    } catch {}
+  }, [player]);
+
   // Skip +/- 10s
   const skipBack = useCallback(() => {
     if (partyClientRef.current) return;
     if (isPlaying && player) {
-      try { player.currentTime = Math.max(0, player.currentTime - 10); } catch {}
+      try { const tt = Math.max(0, player.currentTime - 10); player.currentTime = tt; syncSeekUi(tt); } catch {}
     } else if (isWebView) {
       webViewRef.current?.injectJavaScript(`
         try{var v=document.querySelector('video');if(v)v.currentTime=Math.max(0,v.currentTime-10);
@@ -1810,12 +1824,12 @@ export default function WatchScreen() {
       `);
     }
     partyPulseRef.current(); // host: push the new position to viewers now
-  }, [isPlaying, isWebView, player]);
+  }, [isPlaying, isWebView, player, syncSeekUi]);
 
   const skipForward = useCallback(() => {
     if (partyClientRef.current) return;
     if (isPlaying && player) {
-      try { player.currentTime = Math.min(player.currentTime + 10, player.duration || Infinity); } catch {}
+      try { const tt = Math.min(player.currentTime + 10, player.duration || Infinity); player.currentTime = tt; syncSeekUi(tt); } catch {}
     } else if (isWebView) {
       webViewRef.current?.injectJavaScript(`
         try{var v=document.querySelector('video');if(v)v.currentTime=Math.min(v.duration,v.currentTime+10);
@@ -1824,12 +1838,12 @@ export default function WatchScreen() {
       `);
     }
     partyPulseRef.current();
-  }, [isPlaying, isWebView, player]);
+  }, [isPlaying, isWebView, player, syncSeekUi]);
 
   const skipForward85 = useCallback(() => {
     if (partyClientRef.current) return;
     if (isPlaying && player) {
-      try { player.currentTime = Math.min(player.currentTime + 85, player.duration || Infinity); } catch {}
+      try { const tt = Math.min(player.currentTime + 85, player.duration || Infinity); player.currentTime = tt; syncSeekUi(tt); } catch {}
     } else if (isWebView) {
       webViewRef.current?.injectJavaScript(`
         try{var v=document.querySelector('video');if(v)v.currentTime=Math.min(v.duration,v.currentTime+85);
@@ -1838,7 +1852,7 @@ export default function WatchScreen() {
       `);
     }
     partyPulseRef.current();
-  }, [isPlaying, isWebView, player]);
+  }, [isPlaying, isWebView, player, syncSeekUi]);
 
   const performSkip = useCallback((active: ActiveSkip) => {
     if (partyClientRef.current) return;
@@ -2201,8 +2215,11 @@ export default function WatchScreen() {
   const [bufferAhead, setBufferAhead] = useState<number | null>(null);
   const [seekValue, setSeekValue] = useState(0);
   const [isSeeking, setIsSeeking] = useState(false);
+  const isSeekingRef = useRef(false);
+  isSeekingRef.current = isSeeking;
   const [isBuffering, setIsBuffering] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(0);
+  const [showRemaining, setShowRemaining] = useState(false);
 
   // ── Crowd server-health attempts ──
   // A new attempt starts when a picked server becomes active (or is re-tried
@@ -2358,7 +2375,7 @@ export default function WatchScreen() {
       `);
     }
     partyPulseRef.current();
-  }, [isPlaying, isWebView, player]);
+  }, [isPlaying, isWebView, player, syncSeekUi]);
 
   const jumpToHottest = useCallback(() => {
     if (!hottest) return;
@@ -2552,9 +2569,13 @@ export default function WatchScreen() {
         const ct = player.currentTime;
         const d = player.duration;
         if (d > 0) {
-          setCurrentTime(ct);
           setDuration(d);
-          setSeekValue(isSeeking ? seekValue : ct / d);
+          // Mid-scrub the label + thumb show the finger's position; the poll
+          // used to snap them back to the player's time twice a second.
+          if (!isSeekingRef.current) {
+            setCurrentTime(ct);
+            setSeekValue(ct / d);
+          }
         }
         setBufferAhead(bufferAheadSeconds(ct, player.bufferedPosition));
         setIsBuffering(player.status === "loading");
@@ -2563,7 +2584,13 @@ export default function WatchScreen() {
     tick(); // refresh the seek bar the instant controls reappear
     const iv = setInterval(tick, 500);
     return () => clearInterval(iv);
-  }, [isPlaying, player, isSeeking, seekValue, controlsVisible]);
+  }, [isPlaying, player, controlsVisible]);
+
+  // Resuming from a pause re-arms the auto-hide the pause suspended.
+  useEffect(() => {
+    if (!isPlayerPaused && controlsVisible) scheduleHide();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlayerPaused]);
 
   // Lightweight buffering watch while controls are hidden — the buffer spinner
   // still needs to appear mid-watch. setIsBuffering(false) on a steady stream
@@ -2761,7 +2788,67 @@ export default function WatchScreen() {
   const brightnessStartRef = useRef(1);
   const brightnessHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tapToToggleRef = useRef<() => void>(() => {});
+  const handleSurfaceTapRef = useRef<(x: number) => void>(() => {});
+  const endHoldBoostRef = useRef<() => boolean>(() => false);
   const scheduleHideRef = useRef<() => void>(() => {});
+
+  // ── DOUBLE-TAP SEEK + HOLD FOR 2x ──
+  // Double-tap the left / right third to jump -/+10s (taps keep stacking while
+  // the streak is live, YouTube-style). Press-and-hold anywhere plays at 2x
+  // until release. A lone tap still toggles the chrome (slightly deferred on
+  // the sides so a double-tap can claim it; the centre toggles instantly).
+  const [seekFlash, setSeekFlash] = useState<{ side: -1 | 1; secs: number; key: number } | null>(null);
+  const [holdBoost, setHoldBoost] = useState(false);
+  const holdBoostRef = useRef(false);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTapRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seekFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ t: number; side: -1 | 0 | 1; streak: number }>({ t: 0, side: 0, streak: 0 });
+  const skipBackRef = useRef<() => void>(() => {});
+  const skipForwardRef = useRef<() => void>(() => {});
+  const speedRef = useRef(1);
+  speedRef.current = SPEEDS[speedIdx];
+
+  const handleSurfaceTap = useCallback((pageX: number) => {
+    const w = Dimensions.get("window").width || 1;
+    const side: -1 | 0 | 1 = pageX < w * 0.36 ? -1 : pageX > w * 0.64 ? 1 : 0;
+    const now = Date.now();
+    const last = lastTapRef.current;
+    const canSeek = side !== 0 && !partyClientRef.current;
+    const continuing = canSeek && last.side === side && now - last.t < (last.streak > 0 ? 650 : 300);
+    if (continuing) {
+      if (pendingTapRef.current) { clearTimeout(pendingTapRef.current); pendingTapRef.current = null; }
+      const streak = last.streak + 1;
+      lastTapRef.current = { t: now, side, streak };
+      if (side < 0) skipBackRef.current(); else skipForwardRef.current();
+      setSeekFlash({ side, secs: streak * 10, key: now });
+      if (seekFlashTimerRef.current) clearTimeout(seekFlashTimerRef.current);
+      seekFlashTimerRef.current = setTimeout(() => setSeekFlash(null), 700);
+      return;
+    }
+    lastTapRef.current = { t: now, side, streak: 0 };
+    if (pendingTapRef.current) clearTimeout(pendingTapRef.current);
+    if (!canSeek) { pendingTapRef.current = null; tapToToggleRef.current?.(); return; }
+    pendingTapRef.current = setTimeout(() => {
+      pendingTapRef.current = null;
+      tapToToggleRef.current?.();
+    }, 260);
+  }, []);
+
+  const endHoldBoost = useCallback(() => {
+    if (holdTimerRef.current) { clearTimeout(holdTimerRef.current); holdTimerRef.current = null; }
+    if (!holdBoostRef.current) return false;
+    holdBoostRef.current = false;
+    setHoldBoost(false);
+    try { if (playerRef.current) playerRef.current.playbackRate = speedRef.current; } catch {}
+    return true;
+  }, []);
+
+  useEffect(() => () => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    if (pendingTapRef.current) clearTimeout(pendingTapRef.current);
+    if (seekFlashTimerRef.current) clearTimeout(seekFlashTimerRef.current);
+  }, []);
 
   const brightnessPan = useRef(
     PanResponder.create({
@@ -2770,8 +2857,21 @@ export default function WatchScreen() {
         Math.abs(g.dy) > 6 && Math.abs(g.dy) > Math.abs(g.dx),
       onPanResponderGrant: () => {
         brightnessStartRef.current = brightnessRef.current;
+        if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = setTimeout(() => {
+          holdTimerRef.current = null;
+          const p = playerRef.current;
+          if (!p || partyClientRef.current || isPausedRef.current) return;
+          holdBoostRef.current = true;
+          setHoldBoost(true);
+          try { p.playbackRate = 2; } catch {}
+        }, 450);
       },
       onPanResponderMove: (_e, g) => {
+        if (Math.abs(g.dx) > 8 || Math.abs(g.dy) > 8) {
+          if (holdTimerRef.current) { clearTimeout(holdTimerRef.current); holdTimerRef.current = null; }
+        }
+        if (holdBoostRef.current) return;
         if (Math.abs(g.dy) <= Math.abs(g.dx)) return;
         const h = Dimensions.get("window").height || 1;
         const next = Math.max(0.15, Math.min(1, brightnessStartRef.current - g.dy / h));
@@ -2780,13 +2880,17 @@ export default function WatchScreen() {
         setBrightnessActive(true);
         if (brightnessHideTimer.current) clearTimeout(brightnessHideTimer.current);
       },
-      onPanResponderRelease: (_e, g) => {
+      onPanResponderRelease: (e, g) => {
+        if (endHoldBoostRef.current()) return;
         if (Math.abs(g.dx) < 6 && Math.abs(g.dy) < 6) {
-          tapToToggleRef.current?.();
+          handleSurfaceTapRef.current(e.nativeEvent.pageX);
           return;
         }
         if (brightnessHideTimer.current) clearTimeout(brightnessHideTimer.current);
         brightnessHideTimer.current = setTimeout(() => setBrightnessActive(false), 700);
+      },
+      onPanResponderTerminate: () => {
+        endHoldBoostRef.current();
       },
     }),
   ).current;
@@ -2821,6 +2925,11 @@ export default function WatchScreen() {
   // Keep the once-created PanResponders pointed at the latest callbacks.
   tapToToggleRef.current = tapToToggle;
   scheduleHideRef.current = scheduleHide;
+  handleSurfaceTapRef.current = handleSurfaceTap;
+  endHoldBoostRef.current = endHoldBoost;
+  skipBackRef.current = skipBack;
+  skipForwardRef.current = skipForward;
+  hideBlockRef.current = (isPlaying && isPlayerPaused) || isSeeking;
 
   // ── DOWNLOAD (offline) ──
   // Live download state for the CURRENT episode, so the top-bar button can show
@@ -2944,7 +3053,7 @@ export default function WatchScreen() {
       <View style={ss.root}>
         <StatusBar hidden />
         <View style={ss.centered}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.statusText}>{t.loadingServers}</Text>
         </View>
       </View>
@@ -2958,7 +3067,7 @@ export default function WatchScreen() {
       <View style={ss.root}>
         <StatusBar hidden />
         <View style={ss.centered}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.statusText}>{t.loadingServers}</Text>
         </View>
       </View>
@@ -3068,7 +3177,7 @@ export default function WatchScreen() {
               )}
               {recapState === "loading" && (
                 <View style={ss.recapStatus}>
-                  <ActivityIndicator size="small" color={C.accent} />
+                  <LogoLoader size="small" color={C.accent} />
                   <Text style={ss.recapStatusText}>{t.recapLoading}</Text>
                 </View>
               )}
@@ -3107,7 +3216,7 @@ export default function WatchScreen() {
           {otherRows.map(renderRow)}
           {!noServersFinal && (
             <View style={ss.selFinding} accessibilityRole="progressbar" accessibilityLabel={t.findingServers}>
-              <ActivityIndicator size="small" color={C.accent} />
+              <LogoLoader size="small" color={C.accent} />
               <Text style={ss.selFindingText}>{t.findingServers}</Text>
             </View>
           )}
@@ -3162,7 +3271,7 @@ export default function WatchScreen() {
           startInLoadingState
           renderLoading={() => (
             <View style={[ss.player, ss.centered]}>
-              <ActivityIndicator size="large" color={C.accent} />
+              <LogoLoader size="large" color={C.accent} />
               <Text style={ss.statusSub}>{t.loadingPlayer}</Text>
             </View>
           )}
@@ -3193,7 +3302,7 @@ export default function WatchScreen() {
         />
       ) : active?.status === "resolving" ? (
         <View style={[ss.player, ss.centered]}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.statusText}>{t.connecting}</Text>
           <Text style={ss.statusSub}>{active ? getDisplayName(active.server) : ""}</Text>
         </View>
@@ -3208,7 +3317,7 @@ export default function WatchScreen() {
         </View>
       ) : (
         <View style={[ss.player, ss.centered]}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.statusText}>{t.resolving}</Text>
         </View>
       )}
@@ -3256,7 +3365,7 @@ export default function WatchScreen() {
       {/* Buffering spinner — floats above the video even when chrome is hidden */}
       {isPlaying && isBuffering && !controlsVisible && (
         <View style={ss.bufferOverlay} pointerEvents="none">
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
         </View>
       )}
 
@@ -3265,7 +3374,7 @@ export default function WatchScreen() {
           joiner just saw a dead player ("loading forever, won't play"). */}
       {isPartyClient && party.waitingForHost && isPlaying && isPlayerPaused && (
         <View style={ss.partyWaitPill} pointerEvents="none">
-          <ActivityIndicator size="small" color={C.accent} />
+          <LogoLoader size="small" color={C.accent} />
           <Text style={ss.partyWaitText}>{t.wpWaitingToStart}</Text>
         </View>
       )}
@@ -3350,130 +3459,141 @@ export default function WatchScreen() {
         </View>
       )}
 
+      {/* Double-tap seek feedback — a soft half-moon on the tapped side */}
+      {isPlaying && seekFlash && !locked && (
+        <View
+          key={seekFlash.key}
+          pointerEvents="none"
+          style={[ss.seekFlash, seekFlash.side < 0 ? ss.seekFlashLeft : ss.seekFlashRight]}
+        >
+          <Ionicons name={seekFlash.side < 0 ? "play-back" : "play-forward"} size={26} color={C.white} />
+          <Text style={ss.seekFlashText}>{t.playerSeekSecs(seekFlash.secs)}</Text>
+        </View>
+      )}
+
+      {/* Press-and-hold 2x pill */}
+      {isPlaying && holdBoost && (
+        <View style={[ss.boostPill, { top: (insets.top || 10) + 14 }]} pointerEvents="none">
+          <Ionicons name="play-forward" size={13} color={C.textOnAccent} />
+          <Text style={ss.boostPillText}>{t.playerHoldBoost}</Text>
+        </View>
+      )}
+
       {/* Custom Controls Overlay */}
       {isPlaying && !pickerOpen && !episodesOpen && !companionOpen && controlsVisible && !locked && (
-        <View style={ss.controlsOverlay} pointerEvents="box-none">
-          {/* Tap on empty space hides the chrome; vertical swipe adjusts brightness */}
+        <View style={ss.controlsOverlay} pointerEvents="box-none" onTouchStart={scheduleHide}>
+          {/* Tap on empty space hides the chrome; double-tap seeks; vertical swipe dims */}
           <View style={ABSOLUTE_FILL} {...brightnessPan.panHandlers} />
           <LinearGradient
-            colors={["rgba(0,0,0,0.8)", "rgba(0,0,0,0.35)", "transparent"]}
+            colors={["rgba(5,5,7,0.88)", "rgba(5,5,7,0.45)", "rgba(5,5,7,0)"]}
             style={ss.gradTop}
             pointerEvents="none"
           />
           <LinearGradient
-            colors={["transparent", "rgba(0,0,0,0.45)", "rgba(0,0,0,0.9)"]}
+            colors={["rgba(5,5,7,0)", "rgba(5,5,7,0.55)", "rgba(5,5,7,0.94)"]}
             style={ss.gradBottom}
             pointerEvents="none"
           />
 
-          {/* Top: back + titles + actions */}
+          {/* ── Top: back · title block · quick actions ── */}
           <View style={[ss.ctrlTopBar, { paddingTop: (insets.top || 10) + 6 }]} pointerEvents="box-none">
-            <Pressable onPress={() => router.back()} style={ss.iconBtn} hitSlop={6}>
+            <Pressable onPress={() => router.back()} style={ss.iconBtn} hitSlop={6} accessibilityRole="button" accessibilityLabel={t.back}>
               <Ionicons name="chevron-back" size={22} color={C.white} />
             </Pressable>
-            <View style={ss.titleArea}>
-              <Text style={ss.titleText} numberOfLines={1}>{displayTitle}</Text>
-              {active && (
-                <View style={ss.metaRow}>
-                  <View style={ss.directPill}>
-                    <View style={ss.liveDot} />
-                    <Text style={ss.directPillText}>DIRECT</Text>
+            <Pressable onPress={goToAnimePage} style={ss.titleArea} hitSlop={4} accessibilityRole="button">
+              <Text style={ss.titleText} numberOfLines={1}>{(animeTitle || "").trim() || displayTitle}</Text>
+              <View style={ss.metaRow}>
+                {episodeLabel && (animeTitle || "").trim() && episodeLabel !== (animeTitle || "").trim() ? (
+                  <Text style={ss.epLabelText} numberOfLines={1}>{episodeLabel}</Text>
+                ) : null}
+                {active && qualityLabel(active.server.name) ? (
+                  <View style={[ss.qualityChip, qualityLabel(active.server.name) === "FHD" && ss.qualityChipHi]}>
+                    <Text style={[ss.qualityChipText, qualityLabel(active.server.name) === "FHD" && { color: C.accent }]}>
+                      {qualityLabel(active.server.name)}
+                    </Text>
                   </View>
-                  <Text style={ss.serverLabelText} numberOfLines={1}>
-                    {getDisplayName(active.server)}{bufferAhead != null ? ` · ${Math.round(bufferAhead)}s buffer` : ""}
-                  </Text>
-                </View>
+                ) : null}
+                {active ? (
+                  <Text style={ss.serverLabelText} numberOfLines={1}>{getDisplayName(active.server)}</Text>
+                ) : null}
+              </View>
+            </Pressable>
+            <View style={ss.topActions}>
+              {subtitleCount > 0 && (
+                <Pressable
+                  onPress={cycleSubtitles}
+                  style={[ss.iconBtn, subtitleIdx >= 0 && ss.iconBtnAccent]}
+                  hitSlop={6}
+                  accessibilityLabel={t.subtitlesLabel}
+                >
+                  <Ionicons name={subtitleIdx >= 0 ? "text" : "text-outline"} size={18} color={subtitleIdx >= 0 ? C.accent : C.white} />
+                </Pressable>
+              )}
+              {companionEpNum != null && (
+                <Pressable
+                  onPress={openCompanion}
+                  style={[ss.iconBtn, companionOpen && ss.iconBtnAccent]}
+                  hitSlop={6}
+                  accessibilityLabel={t.companion}
+                >
+                  <Ionicons name="sparkles-outline" size={18} color={companionOpen ? C.accent : C.white} />
+                </Pressable>
+              )}
+              <Pressable onPress={shareMoment} style={ss.iconBtn} hitSlop={6} accessibilityLabel={t.momentShare} disabled={sharingMoment}>
+                {sharingMoment ? <LogoLoader size={24} color={C.white} /> : <Ionicons name="share-social-outline" size={18} color={C.white} />}
+              </Pressable>
+              {renderDownloadBtn()}
+              {renderPartyBtn()}
+              {pipSupported && (
+                <Pressable onPress={enterPip} style={ss.iconBtn} hitSlop={6} accessibilityLabel={t.pip}>
+                  <Ionicons name="albums-outline" size={18} color={C.white} />
+                </Pressable>
               )}
             </View>
-            <Pressable onPress={goToAnimePage} style={ss.iconBtn} hitSlop={6}>
-              <Ionicons name="information-circle-outline" size={20} color={C.white} />
-            </Pressable>
-            <Pressable
-              onPress={() => { setLocked(true); setControlsVisible(false); if (hideTimer.current) clearTimeout(hideTimer.current); }}
-              style={ss.iconBtn}
-              hitSlop={6}
-            >
-              <Ionicons name="lock-open-outline" size={18} color={C.white} />
-            </Pressable>
-            <Pressable onPress={cycleSpeed} style={ss.speedBtn} hitSlop={6}>
-              <Text style={ss.speedBtnText}>{SPEEDS[speedIdx]}x</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setVideoFit((f) => (f === "contain" ? "fill" : "contain"))}
-              style={ss.iconBtn}
-              hitSlop={6}
-            >
-              <Ionicons
-                name={videoFit === "contain" ? "expand-outline" : "contract-outline"}
-                size={18}
-                color={C.white}
-              />
-            </Pressable>
-            {pipSupported && (
-              <Pressable onPress={enterPip} style={ss.iconBtn} hitSlop={6} accessibilityLabel={t.pip}>
-                <Ionicons name="duplicate-outline" size={18} color={C.white} />
-              </Pressable>
-            )}
-            {subtitleCount > 0 && (
-              <Pressable
-                onPress={cycleSubtitles}
-                style={[ss.iconBtn, subtitleIdx >= 0 && ss.iconBtnAccent]}
-                hitSlop={6}
-                accessibilityLabel={t.subtitlesLabel}
-              >
-                <Ionicons
-                  name={subtitleIdx >= 0 ? "text" : "text-outline"}
-                  size={18}
-                  color={subtitleIdx >= 0 ? C.accent : C.white}
-                />
-              </Pressable>
-            )}
-            {companionEpNum != null && (
-              <Pressable
-                onPress={openCompanion}
-                style={[ss.iconBtn, companionOpen && ss.iconBtnAccent]}
-                hitSlop={6}
-                accessibilityLabel={t.companion}
-              >
-                <Ionicons name="sparkles-outline" size={18} color={companionOpen ? C.accent : C.white} />
-              </Pressable>
-            )}
-            <Pressable onPress={shareMoment} style={ss.iconBtn} hitSlop={6} accessibilityLabel={t.momentShare} disabled={sharingMoment}>
-              {sharingMoment ? <ActivityIndicator size="small" color={C.white} /> : <Ionicons name="share-social-outline" size={18} color={C.white} />}
-            </Pressable>
-            {renderDownloadBtn()}
-            {renderPartyBtn()}
-            <Pressable onPress={() => setPickerOpen(true)} style={ss.iconBtn} hitSlop={6}>
-              <Ionicons name="server-outline" size={18} color={C.white} />
-            </Pressable>
           </View>
 
-          {/* Center: skip back / play / skip forward */}
+          {/* ── Centre: -10 · play/pause · +10 ── */}
           <View style={ss.centerCluster} pointerEvents="box-none">
-            <Pressable onPress={skipBack} style={ss.skipBtn} hitSlop={8}>
-              <Ionicons name="play-back" size={24} color={C.white} />
+            <Pressable
+              onPress={skipBack}
+              style={({ pressed }) => [ss.skipBtn, pressed && ss.btnPressed]}
+              hitSlop={10}
+              accessibilityLabel={t.playerSeekSecs(10)}
+            >
+              <Ionicons name="play-back" size={22} color={C.white} />
               <Text style={ss.skipLabel}>10</Text>
             </Pressable>
-            <Pressable onPress={togglePlayPause} style={ss.playBtn} hitSlop={8}>
+            <Pressable
+              onPress={togglePlayPause}
+              style={({ pressed }) => [ss.playBtn, pressed && ss.btnPressed]}
+              hitSlop={10}
+              accessibilityRole="button"
+            >
+              <View style={ss.playBtnRing} pointerEvents="none" />
               {isBuffering && !isPlayerPaused ? (
-                <ActivityIndicator size="large" color={C.textOnAccent} />
+                <LogoLoader size={58} />
               ) : (
                 <Ionicons
                   name={isPlayerPaused ? "play" : "pause"}
-                  size={38}
-                  color={C.textOnAccent}
-                  style={isPlayerPaused ? { marginLeft: 4 } : undefined}
+                  size={40}
+                  color={C.white}
+                  style={isPlayerPaused ? { marginLeft: 5 } : undefined}
                 />
               )}
             </Pressable>
-            <Pressable onPress={skipForward} style={ss.skipBtn} hitSlop={8}>
-              <Ionicons name="play-forward" size={24} color={C.white} />
+            <Pressable
+              onPress={skipForward}
+              style={({ pressed }) => [ss.skipBtn, pressed && ss.btnPressed]}
+              hitSlop={10}
+              accessibilityLabel={t.playerSeekSecs(10)}
+            >
+              <Ionicons name="play-forward" size={22} color={C.white} />
               <Text style={ss.skipLabel}>10</Text>
             </Pressable>
           </View>
 
-          {/* Bottom: seek bar + chips */}
-          <View style={[ss.ctrlBottom, { paddingBottom: (insets.bottom || 10) + 8 }]} pointerEvents="box-none">
+          {/* ── Bottom: heat · seek bar · tool dock ── */}
+          <View style={[ss.ctrlBottom, { paddingBottom: (insets.bottom || 10) + 6 }]} pointerEvents="box-none">
             {showReactionsPref && reactionTotal >= 3 && duration > 0 && (
               <View style={ss.heatRow} pointerEvents="none" accessibilityLabel={t.reactionsHeat}>
                 {heatSegments(reactionMap, duration, 72).map((v, i) => (
@@ -3493,7 +3613,28 @@ export default function WatchScreen() {
                 onLayout={(e) => { seekBarWidthRef.current = e.nativeEvent.layout.width; }}
               >
                 <View style={[ss.seekTrack, isSeeking && ss.seekTrackActive]}>
-                  <View style={[ss.seekFill, { width: `${Math.min(seekValue * 100, 100)}%` }]} />
+                  {/* buffered-ahead layer */}
+                  {duration > 0 && bufferAhead != null && bufferAhead > 0 && (
+                    <View
+                      style={[ss.seekBuffered, { width: `${Math.min(((currentTime + bufferAhead) / duration) * 100, 100)}%` }]}
+                    />
+                  )}
+                  {/* OP / ED segments (AniSkip) */}
+                  {duration > 0 && skipTimes?.found && ([skipTimes.op, skipTimes.ed].filter(Boolean) as { startTime: number; endTime: number }[]).map((iv, i) => (
+                    <View
+                      key={i}
+                      style={[ss.seekSegment, {
+                        left: `${Math.max(0, Math.min(100, (iv.startTime / duration) * 100))}%`,
+                        width: `${Math.max(0, Math.min(100, ((iv.endTime - iv.startTime) / duration) * 100))}%`,
+                      }]}
+                    />
+                  ))}
+                  <LinearGradient
+                    colors={[C.accent, C.mint]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={[ss.seekFill, { width: `${Math.min(seekValue * 100, 100)}%` }]}
+                  />
                 </View>
                 {isSeeking && (
                   <View
@@ -3513,62 +3654,94 @@ export default function WatchScreen() {
                 />
                 <View style={ss.seekTouchArea} {...seekPan.panHandlers} />
               </View>
-              <Text style={ss.timeTextDur}>{fmtTime(duration)}</Text>
+              <Pressable onPress={() => setShowRemaining((v) => !v)} hitSlop={8} accessibilityLabel={t.playerRemaining}>
+                <Text style={ss.timeTextDur}>
+                  {showRemaining && duration > 0 ? `-${fmtTime(Math.max(0, duration - currentTime))}` : fmtTime(duration)}
+                </Text>
+              </Pressable>
             </View>
 
             <View style={ss.ctrlRow}>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <Pressable onPress={skipForward85} style={ss.chipBtn}>
-                  <Ionicons name="play-forward-circle-outline" size={16} color={C.white} />
-                  <Text style={ss.chipBtnText}>{t.skip85s}</Text>
+              {/* tool dock — labelled glyphs, Netflix-style */}
+              <View style={ss.dock}>
+                <Pressable onPress={cycleSpeed} style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]} hitSlop={4}>
+                  <Text style={[ss.dockSpeed, speedIdx !== 0 && { color: C.accent }]}>{SPEEDS[speedIdx]}x</Text>
+                  <Text style={[ss.dockLabel, speedIdx !== 0 && { color: C.accent }]}>{t.playerSpeed}</Text>
                 </Pressable>
-                {reactionKey && companionEpNum != null && (
-                  <Pressable
-                    onPress={() => { setTrayOpen((o) => !o); showControls(); }}
-                    style={[ss.chipBtn, trayOpen && ss.chipBtnActive]}
-                    accessibilityLabel={t.reactionsReact}
-                  >
-                    <Ionicons name="happy-outline" size={16} color={trayOpen ? C.accent : C.white} />
-                    {reactionTotal > 0 && showReactionsPref ? (
-                      <Text style={[ss.chipBtnText, trayOpen && { color: C.accent }]}>{reactionTotal}</Text>
-                    ) : null}
-                  </Pressable>
-                )}
-                {showReactionsPref && hottest && !isPartyClient && (
-                  <Pressable onPress={jumpToHottest} style={ss.chipBtn} accessibilityLabel={t.reactionsHottest}>
-                    <Text style={ss.chipEmoji}>{hottest.top ? glyphOf(hottest.top) : "🔥"}</Text>
-                    <Text style={ss.chipBtnText}>{t.reactionsHottest}</Text>
-                  </Pressable>
-                )}
+                <Pressable
+                  onPress={() => setVideoFit((f) => (f === "contain" ? "fill" : "contain"))}
+                  style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]}
+                  hitSlop={4}
+                >
+                  <Ionicons name={videoFit === "contain" ? "expand-outline" : "contract-outline"} size={19} color={videoFit === "fill" ? C.accent : C.white} />
+                  <Text style={[ss.dockLabel, videoFit === "fill" && { color: C.accent }]}>
+                    {videoFit === "contain" ? t.playerFitFill : t.playerFitContain}
+                  </Text>
+                </Pressable>
                 {!isPartyClient && (
                   <Pressable
                     onPress={cycleSleepTimer}
-                    style={[ss.chipBtn, sleepEndsAt != null && ss.chipBtnActive]}
+                    style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]}
+                    hitSlop={4}
                     accessibilityLabel={t.sleepTimerShort(sleepMinutes)}
                   >
-                    <Ionicons name="moon-outline" size={15} color={sleepEndsAt != null ? C.accent : C.white} />
-                    {sleepEndsAt != null && (
-                      <Text style={[ss.chipBtnText, { color: C.accent }]}>{t.sleepTimerShort(sleepMinutes)}</Text>
-                    )}
+                    <Ionicons name={sleepEndsAt != null ? "moon" : "moon-outline"} size={18} color={sleepEndsAt != null ? C.accent : C.white} />
+                    <Text style={[ss.dockLabel, sleepEndsAt != null && { color: C.accent }]} numberOfLines={1}>
+                      {sleepEndsAt != null ? t.sleepTimerShort(sleepMinutes) : t.playerSleep}
+                    </Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  onPress={() => { setLocked(true); setControlsVisible(false); if (hideTimer.current) clearTimeout(hideTimer.current); }}
+                  style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]}
+                  hitSlop={4}
+                >
+                  <Ionicons name="lock-open-outline" size={18} color={C.white} />
+                  <Text style={ss.dockLabel}>{t.playerLock}</Text>
+                </Pressable>
+                <Pressable onPress={() => setPickerOpen(true)} style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]} hitSlop={4}>
+                  <Ionicons name="server-outline" size={18} color={C.white} />
+                  <Text style={ss.dockLabel}>{t.playerServers}</Text>
+                </Pressable>
+                {!isPartyClient && (
+                  <Pressable onPress={openEpisodes} style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]} hitSlop={4}>
+                    <Ionicons name="list-outline" size={19} color={C.white} />
+                    <Text style={ss.dockLabel}>{t.episodes}</Text>
+                  </Pressable>
+                )}
+                {reactionKey && companionEpNum != null && (
+                  <Pressable
+                    onPress={() => { setTrayOpen((o) => !o); showControls(); }}
+                    style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]}
+                    hitSlop={4}
+                    accessibilityLabel={t.reactionsReact}
+                  >
+                    <Ionicons name={trayOpen ? "happy" : "happy-outline"} size={19} color={trayOpen ? C.accent : C.white} />
+                    <Text style={[ss.dockLabel, trayOpen && { color: C.accent }]}>
+                      {reactionTotal > 0 && showReactionsPref ? String(reactionTotal) : t.reactionsReact}
+                    </Text>
+                  </Pressable>
+                )}
+                {showReactionsPref && hottest && !isPartyClient && (
+                  <Pressable onPress={jumpToHottest} style={({ pressed }) => [ss.dockBtn, pressed && ss.btnPressed]} hitSlop={4} accessibilityLabel={t.reactionsHottest}>
+                    <Text style={ss.dockEmoji}>{hottest.top ? glyphOf(hottest.top) : "🔥"}</Text>
+                    <Text style={ss.dockLabel} numberOfLines={1}>{t.reactionsHottest}</Text>
                   </Pressable>
                 )}
               </View>
 
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                {!isPartyClient && (
-                  <Pressable onPress={openEpisodes} style={ss.chipBtn}>
-                    <Ionicons name="list-outline" size={15} color={C.white} />
-                    <Text style={ss.chipBtnText}>{t.episodes}</Text>
-                  </Pressable>
-                )}
+              <View style={ss.dockEnd}>
+                <Pressable onPress={skipForward85} style={({ pressed }) => [ss.chipBtn, pressed && ss.btnPressed]}>
+                  <Ionicons name="play-forward-circle-outline" size={16} color={C.white} />
+                  <Text style={ss.chipBtnText}>{t.skip85s}</Text>
+                </Pressable>
                 {prevEpisodeHref && (
-                  <Pressable onPress={goPrevEpisode} style={ss.chipBtn}>
-                    <Ionicons name="play-skip-back" size={14} color={C.white} />
-                    <Text style={ss.chipBtnText}>{t.prevEpisode}</Text>
+                  <Pressable onPress={goPrevEpisode} style={({ pressed }) => [ss.chipIconBtn, pressed && ss.btnPressed]} accessibilityLabel={t.prevEpisode}>
+                    <Ionicons name="play-skip-back" size={15} color={C.white} />
                   </Pressable>
                 )}
                 {nextEpisodeHref && (
-                  <Pressable onPress={() => goNextEpisode()} style={ss.chipBtnAccent}>
+                  <Pressable onPress={() => goNextEpisode()} style={({ pressed }) => [ss.chipBtnAccent, pressed && ss.btnPressed]}>
                     <Text style={ss.chipBtnAccentText}>{t.nextEpisode}</Text>
                     <Ionicons name="play-skip-forward" size={14} color={C.textOnAccent} />
                   </Pressable>
@@ -3641,7 +3814,7 @@ export default function WatchScreen() {
             )}
             {isWebView && (
               <Pressable onPress={shareMoment} style={ss.iconBtn} hitSlop={6} accessibilityLabel={t.momentShare} disabled={sharingMoment}>
-                {sharingMoment ? <ActivityIndicator size="small" color={C.white} /> : <Ionicons name="share-social-outline" size={18} color={C.white} />}
+                {sharingMoment ? <LogoLoader size="small" color={C.white} /> : <Ionicons name="share-social-outline" size={18} color={C.white} />}
               </Pressable>
             )}
             <Pressable onPress={skipForward} style={ss.iconBtn} hitSlop={6}>
@@ -3710,7 +3883,7 @@ export default function WatchScreen() {
                   ) : (
                     <View style={ss.partyChip}>
                       <Text style={ss.partyChipWait}>{t.wpBuffering}</Text>
-                      <ActivityIndicator size="small" color={C.gold} />
+                      <LogoLoader size="small" color={C.gold} />
                     </View>
                   )}
                 </View>
@@ -3733,7 +3906,7 @@ export default function WatchScreen() {
                 {canStart ? (
                   <Ionicons name="play" size={15} color={C.black} />
                 ) : (
-                  <ActivityIndicator size="small" color={C.textMuted} />
+                  <LogoLoader size="small" color={C.textMuted} />
                 )}
                 <Text style={[ss.partyStartTxt, !canStart && ss.partyStartTxtDisabled]}>
                   {party.allReady
@@ -3919,7 +4092,7 @@ function ServerSheet({
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Pressable onPress={onRefresh} style={ss.iconBtn} hitSlop={6} disabled={refreshing}>
               {refreshing ? (
-                <ActivityIndicator size="small" color={C.accent} />
+                <LogoLoader size="small" color={C.accent} />
               ) : (
                 <Ionicons name="refresh" size={18} color={C.white} />
               )}
@@ -3951,7 +4124,7 @@ function ServerSheet({
               >
                 <View style={[ss.serverAvatar, isActive && { borderColor: C.accent }]}>
                   {item.status === "resolving" ? (
-                    <ActivityIndicator size="small" color={C.gold} />
+                    <LogoLoader size="small" color={C.gold} />
                   ) : (
                     <Text style={[ss.serverAvatarText, isActive && { color: C.accent }]}>{initial}</Text>
                   )}
@@ -4049,7 +4222,7 @@ function EpisodeSheet({
         </View>
         {loading && episodes.length === 0 ? (
           <View style={ss.selFinding}>
-            <ActivityIndicator size="small" color={C.accent} />
+            <LogoLoader size="small" color={C.accent} />
             <Text style={ss.selFindingText}>{t.loading}</Text>
           </View>
         ) : episodes.length === 0 ? (
@@ -4217,7 +4390,7 @@ function CompanionSheet({
           ))}
           {busy && (
             <View style={[ss.msgBubble, ss.msgAi, ss.msgBusy]}>
-              <ActivityIndicator size="small" color={C.accent} />
+              <LogoLoader size="small" color={C.accent} />
               <Text style={ss.msgText}>{slow ? t.companionThinkingSlow : t.companionThinking}</Text>
             </View>
           )}
@@ -4275,6 +4448,47 @@ function CompanionSheet({
 }
 
 const ss = StyleSheet.create({
+  // ── Player chrome (restyle 2026-12) ──
+  topActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  btnPressed: { opacity: 0.72, transform: [{ scale: 0.94 }] },
+  playBtnRing: {
+    position: "absolute", top: -6, left: -6, right: -6, bottom: -6, borderRadius: 48,
+    borderWidth: 1, borderColor: "rgba(139,147,255,0.30)",
+  },
+  epLabelText: { color: C.accent, fontSize: 12, fontFamily: "Cairo_600SemiBold", flexShrink: 1 },
+  qualityChip: {
+    paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5,
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.28)",
+  },
+  qualityChipHi: { borderColor: "rgba(139,147,255,0.6)", backgroundColor: "rgba(139,147,255,0.14)" },
+  qualityChipText: { color: "rgba(255,255,255,0.85)", fontSize: 9.5, fontFamily: "Outfit_800ExtraBold", letterSpacing: 0.6 },
+  seekBuffered: { position: "absolute", left: 0, top: 0, bottom: 0, backgroundColor: "rgba(255,255,255,0.26)" },
+  seekSegment: { position: "absolute", top: 0, bottom: 0, backgroundColor: "rgba(255,206,92,0.55)" },
+  dock: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
+  dockBtn: { minWidth: 54, height: 46, paddingHorizontal: 6, alignItems: "center", justifyContent: "center", gap: 1, borderRadius: 12 },
+  dockSpeed: { color: C.white, fontSize: 14, lineHeight: 19, fontFamily: "Outfit_800ExtraBold", fontVariant: ["tabular-nums"] },
+  dockLabel: { color: "rgba(255,255,255,0.72)", fontSize: 10, lineHeight: 15, fontFamily: "Cairo_600SemiBold", maxWidth: 76 },
+  dockEmoji: { fontSize: 16, lineHeight: 20 },
+  dockEnd: { flexDirection: "row", alignItems: "center", gap: 8 },
+  chipIconBtn: {
+    width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(255,255,255,0.10)", borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.22)",
+  },
+  seekFlash: {
+    position: "absolute", top: "18%", bottom: "18%", width: "34%", zIndex: 4,
+    alignItems: "center", justifyContent: "center", gap: 4,
+    backgroundColor: "rgba(255,255,255,0.10)",
+  },
+  seekFlashLeft: { left: 0, borderTopRightRadius: 400, borderBottomRightRadius: 400 },
+  seekFlashRight: { right: 0, borderTopLeftRadius: 400, borderBottomLeftRadius: 400 },
+  seekFlashText: { color: C.white, fontSize: 13, fontFamily: "Cairo_700Bold", textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6 },
+  boostPill: {
+    position: "absolute", alignSelf: "center", zIndex: 9,
+    flexDirection: "row", alignItems: "center", gap: 6,
+    backgroundColor: C.accent, borderRadius: R.pill, paddingHorizontal: 14, paddingVertical: 6,
+  },
+  boostPillText: { color: C.textOnAccent, fontSize: 12.5, fontFamily: "Cairo_700Bold" },
+
   root: { flex: 1, backgroundColor: C.player },
   centered: { flex: 1, alignItems: "center", justifyContent: "center", gap: 10 },
   player: { flex: 1, backgroundColor: C.player },
@@ -4293,8 +4507,8 @@ const ss = StyleSheet.create({
   actionBtnText: { color: C.textOnAccent, fontSize: 14, fontWeight: "700", fontFamily: "Cairo_700Bold" },
 
   // Gradient scrims
-  gradTop: { position: "absolute", top: 0, left: 0, right: 0, height: 120 },
-  gradBottom: { position: "absolute", bottom: 0, left: 0, right: 0, height: 150 },
+  gradTop: { position: "absolute", top: 0, left: 0, right: 0, height: 150 },
+  gradBottom: { position: "absolute", bottom: 0, left: 0, right: 0, height: 210 },
   topBarGrad: { position: "absolute", top: 0, left: 0, right: 0, height: 110 },
 
   // Controls overlay
@@ -4361,17 +4575,17 @@ const ss = StyleSheet.create({
 
   // Top bar
   ctrlTopBar: {
-    flexDirection: "row", alignItems: "center", gap: 8,
-    paddingHorizontal: 18, paddingBottom: 12,
+    flexDirection: "row", alignItems: "center", gap: 12,
+    paddingHorizontal: 22, paddingBottom: 12,
   },
   iconBtn: {
-    width: 44, height: 44, borderRadius: R.circle,
-    backgroundColor: "rgba(0,0,0,0.45)", borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.16)",
+    width: 42, height: 42, borderRadius: R.circle,
+    backgroundColor: "rgba(255,255,255,0.10)", borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.22)",
     alignItems: "center", justifyContent: "center",
   },
   iconBtnAccent: {
-    backgroundColor: "rgba(139,147,255,0.25)",
-    borderColor: "rgba(139,147,255,0.5)",
+    backgroundColor: "rgba(139,147,255,0.22)",
+    borderColor: "rgba(139,147,255,0.55)",
   },
 
   // ── Watch Party ──
@@ -4433,7 +4647,7 @@ const ss = StyleSheet.create({
     alignItems: "center", justifyContent: "center",
   },
   speedBtnText: { color: C.white, fontSize: 12, fontWeight: "800", fontFamily: "Outfit_800ExtraBold", letterSpacing: 0.3 },
-  titleArea: { flex: 1, gap: 3 },
+  titleArea: { flex: 1, minWidth: 0, gap: 2 },
   subtitleWrap: {
     position: "absolute", left: 18, right: 18, bottom: 36,
     alignItems: "center", justifyContent: "flex-end",
@@ -4446,8 +4660,8 @@ const ss = StyleSheet.create({
   },
   subtitleTextRtl: { writingDirection: "rtl" },
   titleText: {
-    color: C.white, fontSize: 15, fontWeight: "700", fontFamily: "Cairo_700Bold",
-    textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 6,
+    color: C.white, fontSize: 16, lineHeight: 26, fontFamily: "Cairo_700Bold",
+    textShadowColor: "rgba(0,0,0,0.6)", textShadowRadius: 8,
   },
   metaRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   directPill: {
@@ -4457,59 +4671,62 @@ const ss = StyleSheet.create({
   },
   directPillText: { color: C.success, fontSize: 8, fontWeight: "800", letterSpacing: 1, fontFamily: "Outfit_800ExtraBold" },
   liveDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: C.success },
-  serverLabelText: { color: C.textSecondary, fontSize: 11, fontFamily: "Cairo_500Medium", flexShrink: 1 },
+  serverLabelText: { color: "rgba(255,255,255,0.62)", fontSize: 11, fontFamily: "Cairo_500Medium", flexShrink: 1 },
 
   // Center cluster
   centerCluster: {
-    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 44,
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 56,
   },
   playBtn: {
-    width: 72, height: 72, borderRadius: 36,
-    backgroundColor: C.accent,
+    width: 84, height: 84, borderRadius: 42,
+    backgroundColor: "rgba(255,255,255,0.12)",
+    borderWidth: 1, borderColor: "rgba(255,255,255,0.28)",
     alignItems: "center", justifyContent: "center",
+    shadowColor: C.accent, shadowOpacity: 0.45, shadowRadius: 24, shadowOffset: { width: 0, height: 0 },
   },
   skipBtn: {
-    width: 54, height: 54, borderRadius: 27,
-    backgroundColor: C.overlayBlack50,
+    width: 58, height: 58, borderRadius: 29,
+    backgroundColor: "rgba(255,255,255,0.08)",
+    borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.20)",
     alignItems: "center", justifyContent: "center",
   },
-  skipLabel: { color: "rgba(255,255,255,0.7)", fontSize: 9, fontWeight: "800", marginTop: -3, fontFamily: "Outfit_800ExtraBold" },
+  skipLabel: { color: "rgba(255,255,255,0.78)", fontSize: 10, marginTop: -2, fontFamily: "Outfit_800ExtraBold", fontVariant: ["tabular-nums"] },
 
   // Bottom area
-  ctrlBottom: { paddingHorizontal: 20, gap: 10 },
+  ctrlBottom: { paddingHorizontal: 22, gap: 8 },
   seekRow: { flexDirection: "row", alignItems: "center", gap: 12 },
   timeText: {
-    color: C.white, fontSize: 12, fontWeight: "700", minWidth: 42, textAlign: "center",
+    color: C.white, fontSize: 12.5, minWidth: 46, textAlign: "center",
     fontFamily: "Outfit_700Bold", fontVariant: ["tabular-nums"],
   },
   timeTextDur: {
-    color: C.textSecondary, fontSize: 12, fontWeight: "600", minWidth: 42, textAlign: "center",
+    color: "rgba(255,255,255,0.7)", fontSize: 12.5, minWidth: 52, textAlign: "center",
     fontFamily: "Outfit_600SemiBold", fontVariant: ["tabular-nums"],
   },
-  seekBarWrap: { flex: 1, height: 32, justifyContent: "center" },
-  seekTrack: { height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.18)", overflow: "hidden" },
-  seekTrackActive: { height: 6, borderRadius: 3 },
-  seekFill: { height: "100%", borderRadius: 3, backgroundColor: C.accent },
+  seekBarWrap: { flex: 1, height: 34, justifyContent: "center" },
+  seekTrack: { height: 4, borderRadius: 2, backgroundColor: "rgba(255,255,255,0.16)", overflow: "hidden" },
+  seekTrackActive: { height: 7, borderRadius: 4 },
+  seekFill: { position: "absolute", left: 0, top: 0, bottom: 0, borderRadius: 4 },
   seekThumb: {
-    position: "absolute", top: 9, marginLeft: -7,
+    position: "absolute", top: 10, marginLeft: -7,
     width: 14, height: 14, borderRadius: 7,
-    backgroundColor: C.accent, borderWidth: 2, borderColor: C.white,
-    shadowColor: C.accent, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.35, shadowRadius: 6, elevation: 4,
+    backgroundColor: C.white,
+    shadowColor: C.accent, shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.8, shadowRadius: 8, elevation: 5,
   },
-  seekThumbActive: { top: 6, marginLeft: -10, width: 20, height: 20, borderRadius: 10 },
+  seekThumbActive: { top: 7, marginLeft: -10, width: 20, height: 20, borderRadius: 10, borderWidth: 3, borderColor: C.accent },
   seekTouchArea: { position: "absolute", left: 0, right: 0, top: -12, bottom: -12 },
   seekBubble: {
-    position: "absolute", bottom: 22, marginLeft: -28, width: 56,
+    position: "absolute", bottom: 26, marginLeft: -32, width: 64,
     alignItems: "center", justifyContent: "center",
-    backgroundColor: "rgba(0,0,0,0.85)", borderRadius: 8, paddingVertical: 4,
-    borderWidth: 1, borderColor: "rgba(255,255,255,0.18)",
+    backgroundColor: "rgba(12,12,15,0.92)", borderRadius: 10, paddingVertical: 5,
+    borderWidth: 1, borderColor: "rgba(139,147,255,0.45)",
   },
   seekBubbleText: { color: C.white, fontSize: 12, fontWeight: "800", fontFamily: "Outfit_800ExtraBold", fontVariant: ["tabular-nums"] },
-  ctrlRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  ctrlRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 },
   chipBtn: {
     flexDirection: "row", alignItems: "center", gap: 6,
-    backgroundColor: "rgba(0,0,0,0.45)", borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.16)",
-    minHeight: 46, borderRadius: R.pill, paddingHorizontal: 18, paddingVertical: 10,
+    backgroundColor: "rgba(255,255,255,0.10)", borderWidth: StyleSheet.hairlineWidth, borderColor: "rgba(255,255,255,0.22)",
+    minHeight: 40, borderRadius: R.pill, paddingHorizontal: 15, paddingVertical: 8,
   },
   chipBtnText: { color: C.white, fontSize: 12, fontWeight: "700", fontFamily: "Cairo_600SemiBold" },
   chipBtnActive: {
@@ -4519,7 +4736,8 @@ const ss = StyleSheet.create({
   chipBtnAccent: {
     flexDirection: "row", alignItems: "center", gap: 6,
     backgroundColor: C.accent,
-    minHeight: 46, borderRadius: R.pill, paddingHorizontal: 18, paddingVertical: 10,
+    minHeight: 40, borderRadius: R.pill, paddingHorizontal: 16, paddingVertical: 8,
+    shadowColor: C.accent, shadowOpacity: 0.5, shadowRadius: 12, shadowOffset: { width: 0, height: 0 }, elevation: 4,
   },
   chipBtnAccentText: { color: C.textOnAccent, fontSize: 12, fontWeight: "700", fontFamily: "Cairo_700Bold" },
 

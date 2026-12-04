@@ -4,10 +4,10 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  ActivityIndicator,
   RefreshControl,
   Pressable,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -184,7 +184,7 @@ export default function LogsScreen() {
 
   const empty = !loaded ? (
     <View style={s.center}>
-      <ActivityIndicator size="large" color={C.accent} />
+      <LogoLoader size="large" color={C.accent} />
     </View>
   ) : (
     <View style={s.center} pointerEvents="none">

@@ -9,7 +9,6 @@ import {
   StyleSheet,
   Modal,
   I18nManager,
-  ActivityIndicator,
   RefreshControl,
   Animated,
   Easing,
@@ -19,6 +18,7 @@ import {
   type NativeSyntheticEvent,
   type NativeScrollEvent,
 } from "react-native";
+import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router, useFocusEffect } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -761,7 +761,7 @@ export default function AnimeDetailScreen() {
           onRequestClose={() => setPosterOpen(false)}
         >
           <View style={ss.posterViewer}>
-            <ActivityIndicator style={ss.posterViewerLoader} size="large" color={C.accent} />
+            <LogoLoader style={ss.posterViewerLoader} size="large" color={C.accent} />
             <Image
               source={{ uri: posterUrl(data.poster, SW, 1200) }}
               style={ss.posterViewerImage}
@@ -1482,7 +1482,7 @@ function RelatedTab({ items, loading }: { items: RelatedTabItem[]; loading: bool
   if (loading) {
     return (
       <View style={ss.emptyTab}>
-        <ActivityIndicator color={C.accent} />
+        <LogoLoader color={C.accent} />
         <Text style={ss.emptyTabText}>{t.loading}</Text>
       </View>
     );
@@ -1556,7 +1556,7 @@ function MayLikeTab({ items, loading }: { items: RelatedAnimeCard[]; loading: bo
   if (loading) {
     return (
       <View style={ss.emptyTab}>
-        <ActivityIndicator color={C.accent} />
+        <LogoLoader color={C.accent} />
         <Text style={ss.emptyTabText}>{t.loading}</Text>
       </View>
     );
@@ -1618,7 +1618,7 @@ function InfoTab({ data, isMainSource }: { data: AnimeDetail; isMainSource: bool
   if (loading && rows.length === 0) {
     return (
       <View style={ss.emptyTab}>
-        <ActivityIndicator color={C.accent} />
+        <LogoLoader color={C.accent} />
         <Text style={ss.emptyTabText}>{t.loadingInfo}</Text>
       </View>
     );
@@ -1651,7 +1651,10 @@ function InfoTab({ data, isMainSource }: { data: AnimeDetail; isMainSource: bool
 function DetailSkeleton({ poster }: { poster?: string | null }) {
   return (
     <View style={ss.root}>
-      <Shimmer style={{ width: "100%", height: BANNER_H }} borderRadius={0} />
+      <View>
+        <Shimmer style={{ width: "100%", height: BANNER_H }} borderRadius={0} />
+        <LoaderOverlay top={Math.max(40, BANNER_H / 2 - 80)} />
+      </View>
       <View style={{ paddingHorizontal: PAD, marginTop: -88, flexDirection: "row-reverse", alignItems: "flex-end" }}>
         {poster ? (
           <Image source={{ uri: poster }} style={{ width: 112, height: 168, borderRadius: R.lg }} contentFit="cover" cachePolicy="memory-disk" transition={0} />

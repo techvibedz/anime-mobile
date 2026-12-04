@@ -2,7 +2,8 @@
 // remains scrollable. Cards open the metadata detail page before release.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, Pressable, FlatList, RefreshControl, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, RefreshControl, StyleSheet } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -193,7 +194,7 @@ export default function UpcomingScreen() {
       <ScreenHeader title={t.upcomingTitle} right={<CardLayoutControl layout={cards.layout} onChange={cards.setLayout} />} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
           key={`${cards.layout}-${cards.columns}`}
@@ -224,7 +225,7 @@ export default function UpcomingScreen() {
             <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}
-          ListFooterComponent={loadingMore ? <ActivityIndicator color={C.accent} style={{ marginVertical: 20 }} /> : null}
+          ListFooterComponent={loadingMore ? <LogoLoader color={C.accent} style={{ marginVertical: 20 }} /> : null}
           renderItem={({ item }) => <CatalogCard item={toCard(item)} width={cards.cardWidth} layout={cards.layout} onPress={openItem} />}
         />
       )}

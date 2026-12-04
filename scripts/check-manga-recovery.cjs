@@ -145,7 +145,7 @@ const { MangaCover } = load("components/MangaUI.tsx", {
   "react-native": { View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "Spinner", StyleSheet: { create: s => s } },
   "expo-image": { Image: "Image" }, "@expo/vector-icons": { Ionicons: "Icon" },
   "../lib/manga/design": theme, "../lib/cardLayout": { CARD_LAYOUTS: ["compact", "comfortable", "list"] },
-  "../lib/i18n": { t: {} }, "../lib/motion": { useReducedMotion: () => false }, "./Shimmer": { Shimmer: "Shimmer" },
+  "../lib/i18n": { t: {} }, "../lib/motion": { useReducedMotion: () => false }, "./Shimmer": { Shimmer: "Shimmer" }, "./LogoLoader": { LogoLoader: "LogoLoader" },
   "../lib/img": { posterUrl: (u) => (u ? `${u}?w=320` : undefined) },
   "../lib/manga/coverFallback": { findFallbackMangaCover: (title) => { lookups.push(title); const url = title === "Rescued story" ? "https://anilist.example/rescued.jpg" : null; return { then: (done) => done(url) }; } },
 });

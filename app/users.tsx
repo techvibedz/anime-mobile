@@ -4,11 +4,11 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  ActivityIndicator,
   RefreshControl,
   Pressable,
   TextInput,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -231,7 +231,7 @@ export default function UsersScreen() {
         )}
         ListEmptyComponent={(
           !loaded ? (
-            <View style={s.loadingWrap}><ActivityIndicator size="large" color={C.accent} /></View>
+            <View style={s.loadingWrap}><LogoLoader size="large" color={C.accent} /></View>
           ) : rows.length === 0 ? (
             <EmptyState icon="stats-chart-outline" title={t.usersEmpty} subtitle={t.usersEmptySub} />
           ) : (

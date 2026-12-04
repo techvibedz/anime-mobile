@@ -15,6 +15,7 @@ import {
   Animated,
   Easing,
 } from "react-native";
+import { LoaderOverlay } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect } from "expo-router";
@@ -1268,7 +1269,10 @@ function HomeEmpty({
 function HomeSkeleton() {
   return (
     <View style={ss.root}>
-      <Shimmer style={{ width: "100%", height: HERO_H }} borderRadius={0} />
+      <View>
+        <Shimmer style={{ width: "100%", height: HERO_H }} borderRadius={0} />
+        <LoaderOverlay />
+      </View>
       <View style={{ paddingHorizontal: PAD, marginTop: 28 }}>
         <Shimmer style={{ width: 160, height: 20, marginBottom: 16 }} />
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>

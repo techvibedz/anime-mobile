@@ -8,7 +8,8 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useFonts } from "expo-font";
-import { View, ActivityIndicator, I18nManager, AppState } from "react-native";
+import { View, I18nManager, AppState } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import * as Updates from "expo-updates";
 import * as SplashScreen from "expo-splash-screen";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -346,7 +347,7 @@ function AuthGate() {
   if (!ready) {
     return (
       <View style={{ flex: 1, backgroundColor: C.void, alignItems: "center", justifyContent: "center" }}>
-        <ActivityIndicator size="large" color={C.accent} />
+        <LogoLoader size="large" color={C.accent} />
       </View>
     );
   }

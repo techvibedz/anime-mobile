@@ -4,11 +4,11 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  ActivityIndicator,
   RefreshControl,
   Pressable,
   AppState,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -122,7 +122,7 @@ export default function AdminChatsScreen() {
         )}
         ListEmptyComponent={(
           !loaded ? (
-            <View style={s.loadingWrap}><ActivityIndicator size="large" color={C.accent} /></View>
+            <View style={s.loadingWrap}><LogoLoader size="large" color={C.accent} /></View>
           ) : (
             <View style={s.emptyWrap}>
               <View style={s.emptyIcon}><Ionicons name="chatbubble-ellipses-outline" size={30} color={C.textMuted} /></View>

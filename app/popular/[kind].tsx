@@ -6,8 +6,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  View, Text, FlatList, RefreshControl, ActivityIndicator, StyleSheet,
+  View,
+  Text,
+  FlatList,
+  RefreshControl,
+  StyleSheet,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getRail, type RailItem, type RailKind } from "../../lib/sourceRails";
@@ -86,7 +91,7 @@ export default function PopularScreen() {
       <ScreenHeader title={heading} right={<CardLayoutControl layout={cards.layout} onChange={cards.setLayout} />} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
           key={`${cards.layout}-${cards.columns}`}

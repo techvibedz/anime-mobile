@@ -5,7 +5,8 @@
 // error logs from Supabase). Gated by isAdmin(); non-admins are bounced home.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, RefreshControl, Animated, Easing, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, RefreshControl, Animated, Easing } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -422,7 +423,7 @@ function Hero({ status, score, previous, totals, running, progress, checked, pla
                   <Text style={[st.orbScore, st.orbProgress]}>{Math.round(progress * 100)}</Text>
                   <Text style={st.orbUnit}>٪ تقدّم</Text>
                 </>
-              ) : <ActivityIndicator color={C.accent} />
+              ) : <LogoLoader color={C.accent} />
             ) : (
               <>
                 <Text style={[st.orbScore, { color: tone.color }]}>{totals.total ? score : "—"}</Text>
@@ -459,7 +460,7 @@ function Hero({ status, score, previous, totals, running, progress, checked, pla
       >
         {busy && !running ? (
           <>
-            <ActivityIndicator size="small" color={C.accent} />
+            <LogoLoader size="small" color={C.accent} />
             <Text style={st.runTextBusy}>جارٍ التحديث…</Text>
           </>
         ) : running && planned ? (
@@ -588,7 +589,7 @@ function PendingCard({ label }: { label: string }) {
   return (
     <View style={[st.card, st.pendingCard]}>
       <View style={st.cardRow}>
-        <ActivityIndicator size="small" color={C.accent} />
+        <LogoLoader size="small" color={C.accent} />
         <Text style={st.pendingText}>{label}</Text>
       </View>
     </View>

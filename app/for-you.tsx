@@ -7,7 +7,6 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Animated,
   FlatList,
   Pressable,
@@ -16,6 +15,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -167,7 +167,7 @@ export default function ForYouScreen() {
       </RtlRow>
       {phase && bundle && (
         <View style={ss.updating}>
-          <ActivityIndicator size="small" color={C.accent} />
+          <LogoLoader size="small" color={C.accent} />
           <Text style={ss.updatingText}>{t.tasteUpdating}</Text>
         </View>
       )}
@@ -188,7 +188,7 @@ export default function ForYouScreen() {
 
       {!bundle && phase ? (
         <View style={ss.center}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.phaseText}>{t.tastePhase(phase)}</Text>
           <Text style={ss.phaseHint}>{t.tasteFirstRunHint}</Text>
         </View>

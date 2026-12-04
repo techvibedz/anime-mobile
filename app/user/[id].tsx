@@ -4,10 +4,10 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  ActivityIndicator,
   RefreshControl,
   Pressable,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -222,7 +222,7 @@ export default function UserDetailScreen() {
           disabled={chatOpening}
         >
           {chatOpening ? (
-            <ActivityIndicator size="small" color={C.textOnAccent} />
+            <LogoLoader size="small" color={C.textOnAccent} />
           ) : (
             <Ionicons name="chatbubbles-outline" size={18} color={C.textOnAccent} />
           )}
@@ -256,7 +256,7 @@ export default function UserDetailScreen() {
           <View style={s.tabContent}>
             {!loaded ? (
               <View style={s.loadingWrap}>
-                <ActivityIndicator size="large" color={C.accent} />
+                <LogoLoader size="large" color={C.accent} />
               </View>
             ) : days.length === 0 ? (
               <View style={s.emptyWrap}>
@@ -294,7 +294,7 @@ export default function UserDetailScreen() {
           <View style={s.tabContent}>
             {!historyLoaded ? (
               <View style={s.historyLoading}>
-                <ActivityIndicator size="large" color={C.accent} />
+                <LogoLoader size="large" color={C.accent} />
               </View>
             ) : historyError ? (
               <View style={s.emptyWrap}>

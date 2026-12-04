@@ -11,6 +11,7 @@ import {
   View, Text, Pressable, FlatList, RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LoaderOverlay } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -135,6 +136,7 @@ export default function SeasonsScreen() {
               {Array.from({ length: 12 }).map((_, i) => (
                 <Shimmer key={i} style={{ width: cards.cardWidth, height: cards.layout === "list" ? 150 : cards.cardWidth * 1.5, marginBottom: GAP }} borderRadius={R.lg} />
               ))}
+              <LoaderOverlay top={90} />
             </View>
           ) : error ? (
             <OfflineNotice offline={online === false} onRetry={onRefresh} />

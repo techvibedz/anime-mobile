@@ -11,7 +11,6 @@ import { MangaLayoutControl, MangaCover, MangaCardTile, MangaSkeleton, MangaStat
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   Modal,
@@ -26,6 +25,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -265,7 +265,7 @@ export default function MangaHubScreen() {
 
   const footer = canLoadMore ? (
     <Pressable style={s.loadMoreBtn} onPress={() => void loadMore()} disabled={loadingMore || searching} accessibilityRole="button" accessibilityLabel={t.mangaLoadMore}>
-      {loadingMore ? <ActivityIndicator color={M.accent} /> : <Text style={s.loadMoreText}>{t.mangaLoadMore}</Text>}
+      {loadingMore ? <LogoLoader color={M.accent} /> : <Text style={s.loadMoreText}>{t.mangaLoadMore}</Text>}
     </Pressable>
   ) : null;
 
@@ -322,7 +322,7 @@ export default function MangaHubScreen() {
             <>
               {searching && (
                 <View style={s.searchProgressRow}>
-                  <ActivityIndicator size="small" color={M.accent} />
+                  <LogoLoader size="small" color={M.accent} />
                   <Text style={s.searchProgressText}>{t.loading}</Text>
                 </View>
               )}
@@ -680,6 +680,7 @@ function SearchSkeleton() {
           ))}
         </View>
       ))}
+      <LoaderOverlay top={70} />
     </View>
   );
 }
@@ -687,7 +688,10 @@ function SearchSkeleton() {
 function HubSkeleton() {
   return (
     <View style={s.skeletonWrap}>
-      <MangaSkeleton style={s.skeletonHero} borderRadius={10} />
+      <View>
+        <MangaSkeleton style={s.skeletonHero} borderRadius={10} />
+        <LoaderOverlay />
+      </View>
       <View style={s.skeletonRow}>
         {[0, 1, 2].map((col) => (
           <MangaSkeleton key={col} style={s.skeletonPoster} borderRadius={6} />

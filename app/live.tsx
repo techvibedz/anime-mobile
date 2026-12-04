@@ -4,8 +4,8 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  ActivityIndicator,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -84,7 +84,7 @@ export default function LiveUsersScreen() {
         {/* List */}
         {!loaded ? (
           <View style={s.loadingWrap}>
-            <ActivityIndicator size="large" color={C.accent} />
+            <LogoLoader size="large" color={C.accent} />
           </View>
         ) : users.length === 0 ? (
           <View style={s.emptyWrap}>

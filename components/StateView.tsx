@@ -8,7 +8,8 @@
 // recovery action only, per the Sumi "earn every glow" principle.
 
 import { type ReactNode } from "react";
-import { View, Text, Pressable, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import { C, R, TAr } from "../lib/theme";
 
@@ -44,7 +45,7 @@ export function StateView({
     <View style={s.wrap}>
       <View style={s.disc}>
         {isLoading ? (
-          <ActivityIndicator size="large" color={C.ember} />
+          <LogoLoader size="large" color={C.ember} />
         ) : (
           <Ionicons name={icon} size={36} color={iconTint} />
         )}

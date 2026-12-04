@@ -4,7 +4,8 @@
 // (fetchNewsArticle). No browser redirect — the article reads in-app, in Arabic.
 
 import { useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { WebView } from "react-native-webview";
 import { router, useLocalSearchParams } from "expo-router";
@@ -109,7 +110,7 @@ export default function NewsDetailScreen() {
             )
           ) : blocks === undefined ? (
             <View style={s.loadingRow}>
-              <ActivityIndicator color={C.accent} />
+              <LogoLoader color={C.accent} />
               <Text style={s.loadingText}>{t.loading}</Text>
             </View>
           ) : (

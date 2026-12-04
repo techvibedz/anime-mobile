@@ -20,6 +20,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { LoaderOverlay } from "../../components/LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -449,7 +450,7 @@ export default function MangaDetailScreen() {
 
 function HeaderSkeleton() {
   return <View>
-    <View style={s.headRow}><MangaSkeleton style={s.skeletonCover} /><View style={s.headInfo}>
+    <View style={s.headRow}><View><MangaSkeleton style={s.skeletonCover} /><LoaderOverlay /></View><View style={s.headInfo}>
       <MangaSkeleton style={{ width: "80%", height: 26, marginBottom: 12 }} />
       <MangaSkeleton style={{ width: "60%", height: 18, marginBottom: 12 }} />
       <MangaSkeleton style={{ width: "90%", height: 18 }} />

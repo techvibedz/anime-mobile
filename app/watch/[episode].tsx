@@ -1,4 +1,4 @@
-import React, { memo, useEffect, useState, useRef, useCallback, useMemo } from "react";
+import React, { memo, useEffect, useState, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   StyleSheet,
   StatusBar,
   PanResponder,
+  type GestureResponderHandlers,
   Dimensions,
   Animated,
   Easing,
@@ -345,6 +346,118 @@ function webViewResumeScript(positionMs: number): string {
   true;`;
 }
 
+// ── Seek bar store ──
+// Per-screen holder for the values that change several times a second. Only
+// <SeekRow> subscribes, so a clock tick or a scrub move repaints the bar alone.
+type SeekUi = { currentTime: number; seekValue: number; bufferAhead: number | null; isSeeking: boolean };
+type SeekStore = {
+  get: () => SeekUi;
+  set: (patch: Partial<SeekUi>) => void;
+  subscribe: (fn: () => void) => () => void;
+};
+function createSeekStore(): SeekStore {
+  let state: SeekUi = { currentTime: 0, seekValue: 0, bufferAhead: null, isSeeking: false };
+  const subs = new Set<() => void>();
+  return {
+    get: () => state,
+    set: (patch) => {
+      let changed = false;
+      for (const k in patch) {
+        const key = k as keyof SeekUi;
+        if (state[key] !== patch[key]) { changed = true; break; }
+      }
+      if (!changed) return;
+      state = { ...state, ...patch };
+      subs.forEach((fn) => fn());
+    },
+    subscribe: (fn) => { subs.add(fn); return () => { subs.delete(fn); }; },
+  };
+}
+
+function fmtClock(s: number): string {
+  if (s <= 0 || !isFinite(s)) return "0:00";
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, "0")}`;
+}
+
+const SeekRow = memo(function SeekRow({
+  store,
+  duration,
+  skipTimes,
+  seekBarRef,
+  seekBarWidthRef,
+  panHandlers,
+}: {
+  store: SeekStore;
+  duration: number;
+  skipTimes: EpisodeSkipTimes | null;
+  seekBarRef: React.RefObject<View | null>;
+  seekBarWidthRef: React.MutableRefObject<number>;
+  panHandlers: GestureResponderHandlers;
+}) {
+  const { currentTime, seekValue, bufferAhead, isSeeking } = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const [showRemaining, setShowRemaining] = useState(false);
+  return (
+    <View style={ss.seekRow}>
+      <Text style={ss.timeText}>{fmtClock(currentTime)}</Text>
+      <View
+        ref={seekBarRef}
+        style={ss.seekBarWrap}
+        collapsable={false}
+        onLayout={(e) => { seekBarWidthRef.current = e.nativeEvent.layout.width; }}
+      >
+        <View style={[ss.seekTrack, isSeeking && ss.seekTrackActive]}>
+          {/* buffered-ahead layer */}
+          {duration > 0 && bufferAhead != null && bufferAhead > 0 && (
+            <View
+              style={[ss.seekBuffered, { width: `${Math.min(((currentTime + bufferAhead) / duration) * 100, 100)}%` }]}
+            />
+          )}
+          {/* OP / ED segments (AniSkip) */}
+          {duration > 0 && skipTimes?.found && ([skipTimes.op, skipTimes.ed].filter(Boolean) as { startTime: number; endTime: number }[]).map((iv, i) => (
+            <View
+              key={i}
+              style={[ss.seekSegment, {
+                left: `${Math.max(0, Math.min(100, (iv.startTime / duration) * 100))}%`,
+                width: `${Math.max(0, Math.min(100, ((iv.endTime - iv.startTime) / duration) * 100))}%`,
+              }]}
+            />
+          ))}
+          <LinearGradient
+            colors={[C.accent, C.mint]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={[ss.seekFill, { width: `${Math.min(seekValue * 100, 100)}%` }]}
+          />
+        </View>
+        {isSeeking && (
+          <View
+            style={[ss.seekBubble, { left: `${Math.min(seekValue * 100, 100)}%` }]}
+            pointerEvents="none"
+          >
+            <Text style={ss.seekBubbleText}>{fmtClock(seekValue * duration)}</Text>
+          </View>
+        )}
+        <View
+          style={[
+            ss.seekThumb,
+            { left: `${Math.min(seekValue * 100, 100)}%` },
+            isSeeking && ss.seekThumbActive,
+          ]}
+          pointerEvents="none"
+        />
+        <View style={ss.seekTouchArea} {...panHandlers} />
+      </View>
+      <Pressable onPress={() => setShowRemaining((v) => !v)} hitSlop={8} accessibilityLabel={t.playerRemaining}>
+        <Text style={ss.timeTextDur}>
+          {showRemaining && duration > 0 ? `-${fmtClock(Math.max(0, duration - currentTime))}` : fmtClock(duration)}
+        </Text>
+      </Pressable>
+    </View>
+  );
+});
+
 export default function WatchScreen() {
   const { episode, url4up, url3rb, epNum: epNumParam, animeTitle: animeTitleParam, img: imgParam, nextEp: nextEpParam, prevEp: prevEpParam, anime: animeParam, local: localParam, auto: autoParam, t: momentTParam, from: momentFromParam } = useLocalSearchParams<{
     episode: string; url4up?: string; url3rb?: string; epNum?: string; animeTitle?: string; img?: string; nextEp?: string; prevEp?: string; anime?: string; local?: string; auto?: string;
@@ -429,6 +542,7 @@ export default function WatchScreen() {
   // True while the chrome must stay up (paused, or mid-scrub) — the auto-hide
   // timer used to yank the controls away 4s after a pause.
   const hideBlockRef = useRef(false);
+  const isSeekingRef = useRef(false);
   const progressTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   // Self-heal bookkeeping: re-resolve attempts per server index, and a
   // position (ms) to seek to once the re-resolved source starts playing.
@@ -751,9 +865,13 @@ export default function WatchScreen() {
     // Android defaults preservesPitch to false, so 1.25x/2x also raised the
     // voice pitch (chipmunk audio) — speed felt far faster than the label.
     try { p.preservesPitch = true; } catch {}
+    // No "now playing" media notification and no background playback: the
+    // notification card sat behind the player for the whole episode and kept
+    // a foreground media service + position updates running alongside it.
+    // PiP still works (it keeps the activity alive on its own).
     try {
-      p.staysActiveInBackground = true;
-      p.showNowPlayingNotification = true;
+      p.staysActiveInBackground = false;
+      p.showNowPlayingNotification = false;
     } catch {}
     if (videoUrl && resumeMs > 0) {
       p.currentTime = resumeMs / 1000;
@@ -1075,7 +1193,7 @@ export default function WatchScreen() {
   const scheduleHide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
-      if (hideBlockRef.current) return;
+      if (hideBlockRef.current || isSeekingRef.current) return;
       setControlsVisible(false);
     }, 4000);
   }, []);
@@ -2210,16 +2328,22 @@ export default function WatchScreen() {
   // whole control chrome) are suppressed so a pocket/accidental touch can't
   // pause or scrub. A single floating unlock button is the only live control.
   const [locked, setLocked] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [bufferAhead, setBufferAhead] = useState<number | null>(null);
-  const [seekValue, setSeekValue] = useState(0);
-  const [isSeeking, setIsSeeking] = useState(false);
-  const isSeekingRef = useRef(false);
-  isSeekingRef.current = isSeeking;
+  // Fast-changing seek-bar values (clock, thumb, buffered, scrubbing) live in a
+  // tiny per-screen store read only by <SeekRow>. As screen state they
+  // re-rendered this whole ~5k-line player twice a second while the controls
+  // were up — and on every finger move while scrubbing — which is what made
+  // taps on the player feel laggy.
+  const seekStore = useRef(createSeekStore()).current;
+  const setCurrentTime = useCallback((v: number) => seekStore.set({ currentTime: v }), [seekStore]);
+  const setSeekValue = useCallback((v: number) => seekStore.set({ seekValue: v }), [seekStore]);
+  const setBufferAhead = useCallback((v: number | null) => seekStore.set({ bufferAhead: v }), [seekStore]);
+  const setIsSeeking = useCallback((v: boolean) => {
+    isSeekingRef.current = v;
+    seekStore.set({ isSeeking: v });
+  }, [seekStore]);
   const [isBuffering, setIsBuffering] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(0);
-  const [showRemaining, setShowRemaining] = useState(false);
 
   // ── Crowd server-health attempts ──
   // A new attempt starts when a picked server becomes active (or is re-tried
@@ -2929,7 +3053,7 @@ export default function WatchScreen() {
   endHoldBoostRef.current = endHoldBoost;
   skipBackRef.current = skipBack;
   skipForwardRef.current = skipForward;
-  hideBlockRef.current = (isPlaying && isPlayerPaused) || isSeeking;
+  hideBlockRef.current = isPlaying && isPlayerPaused;
 
   // ── DOWNLOAD (offline) ──
   // Live download state for the CURRENT episode, so the top-bar button can show
@@ -3604,62 +3728,14 @@ export default function WatchScreen() {
                 ))}
               </View>
             )}
-            <View style={ss.seekRow}>
-              <Text style={ss.timeText}>{fmtTime(currentTime)}</Text>
-              <View
-                ref={seekBarRef}
-                style={ss.seekBarWrap}
-                collapsable={false}
-                onLayout={(e) => { seekBarWidthRef.current = e.nativeEvent.layout.width; }}
-              >
-                <View style={[ss.seekTrack, isSeeking && ss.seekTrackActive]}>
-                  {/* buffered-ahead layer */}
-                  {duration > 0 && bufferAhead != null && bufferAhead > 0 && (
-                    <View
-                      style={[ss.seekBuffered, { width: `${Math.min(((currentTime + bufferAhead) / duration) * 100, 100)}%` }]}
-                    />
-                  )}
-                  {/* OP / ED segments (AniSkip) */}
-                  {duration > 0 && skipTimes?.found && ([skipTimes.op, skipTimes.ed].filter(Boolean) as { startTime: number; endTime: number }[]).map((iv, i) => (
-                    <View
-                      key={i}
-                      style={[ss.seekSegment, {
-                        left: `${Math.max(0, Math.min(100, (iv.startTime / duration) * 100))}%`,
-                        width: `${Math.max(0, Math.min(100, ((iv.endTime - iv.startTime) / duration) * 100))}%`,
-                      }]}
-                    />
-                  ))}
-                  <LinearGradient
-                    colors={[C.accent, C.mint]}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 0 }}
-                    style={[ss.seekFill, { width: `${Math.min(seekValue * 100, 100)}%` }]}
-                  />
-                </View>
-                {isSeeking && (
-                  <View
-                    style={[ss.seekBubble, { left: `${Math.min(seekValue * 100, 100)}%` }]}
-                    pointerEvents="none"
-                  >
-                    <Text style={ss.seekBubbleText}>{fmtTime(seekValue * duration)}</Text>
-                  </View>
-                )}
-                <View
-                  style={[
-                    ss.seekThumb,
-                    { left: `${Math.min(seekValue * 100, 100)}%` },
-                    isSeeking && ss.seekThumbActive,
-                  ]}
-                  pointerEvents="none"
-                />
-                <View style={ss.seekTouchArea} {...seekPan.panHandlers} />
-              </View>
-              <Pressable onPress={() => setShowRemaining((v) => !v)} hitSlop={8} accessibilityLabel={t.playerRemaining}>
-                <Text style={ss.timeTextDur}>
-                  {showRemaining && duration > 0 ? `-${fmtTime(Math.max(0, duration - currentTime))}` : fmtTime(duration)}
-                </Text>
-              </Pressable>
-            </View>
+            <SeekRow
+              store={seekStore}
+              duration={duration}
+              skipTimes={skipTimes}
+              seekBarRef={seekBarRef}
+              seekBarWidthRef={seekBarWidthRef}
+              panHandlers={seekPan.panHandlers}
+            />
 
             <View style={ss.ctrlRow}>
               {/* tool dock — labelled glyphs, Netflix-style */}

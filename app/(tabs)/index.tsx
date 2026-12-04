@@ -6,7 +6,6 @@ import {
   FlatList,
   Pressable,
   useWindowDimensions,
-  RefreshControl,
   StyleSheet,
   Modal,
   NativeScrollEvent,
@@ -15,6 +14,7 @@ import {
   Animated,
   Easing,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LoaderOverlay } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -553,9 +553,10 @@ export default function HomeScreen() {
         onScroll={onFeedScroll}
         scrollEventThrottle={32}
         refreshControl={
-          <RefreshControl
+          <LogoRefreshControl
             refreshing={refreshing}
             onRefresh={() => { setRefreshing(true); reload(); }}
+            indicatorTop={insets.top + 76}
             tintColor={C.accent}
             colors={[C.accent]}
             progressBackgroundColor={C.void}

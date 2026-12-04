@@ -4,9 +4,9 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  RefreshControl,
   Pressable,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader } from "../../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -223,7 +223,7 @@ export default function LogsScreen() {
         windowSize={7}
         removeClippedSubviews
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={C.accent} />
+          <LogoRefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={C.accent} />
         }
       />
     </View>

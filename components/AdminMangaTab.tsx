@@ -3,7 +3,8 @@
 // lib/manga/cloud. A user row expands inline to their titles, newest first.
 
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, FlatList, RefreshControl, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, StyleSheet } from "react-native";
+import { LogoRefreshControl } from "./LogoRefreshControl";
 import { LogoLoader } from "./LogoLoader";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -51,7 +52,7 @@ export function AdminMangaTab({ users, bottomPad }: { users: UsageRow[]; bottomP
       keyExtractor={(r) => r.userId}
       contentContainerStyle={{ padding: S.paddingContent, paddingBottom: bottomPad + 40 }}
       ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
-      refreshControl={<RefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
+      refreshControl={<LogoRefreshControl refreshing={refreshing} tintColor={C.accent} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}
       ListHeaderComponent={(
         <View style={st.counter}>
           <Text style={st.counterNum}>{rows.length}</Text>

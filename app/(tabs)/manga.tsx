@@ -18,13 +18,13 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
@@ -353,7 +353,7 @@ export default function MangaHubScreen() {
           removeClippedSubviews
           contentContainerStyle={{ paddingBottom: insets.bottom + 110 }}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={() => void loadHome(true)}
               tintColor={M.accent}

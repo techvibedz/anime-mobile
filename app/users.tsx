@@ -4,10 +4,10 @@ import {
   Text,
   StyleSheet,
   FlatList,
-  RefreshControl,
   Pressable,
   TextInput,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
@@ -165,7 +165,7 @@ export default function UsersScreen() {
         updateCellsBatchingPeriod={50}
         ItemSeparatorComponent={() => <View style={s.separator} />}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} />
+          <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} />
         }
         ListHeaderComponent={(
           <>

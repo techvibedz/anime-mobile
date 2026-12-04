@@ -5,11 +5,11 @@ import {
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
   Modal,
   ScrollView,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router } from "expo-router";
@@ -274,7 +274,7 @@ export default function SeeAllScreen() {
         onEndReached={loadMore}
         onEndReachedThreshold={1.5}
         refreshControl={
-          <RefreshControl
+          <LogoRefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
             tintColor={C.accent}

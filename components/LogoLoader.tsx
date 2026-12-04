@@ -38,8 +38,10 @@ const ACCENT_FAMILY = new Set(
 export type LoaderSize = "small" | "large" | number;
 
 function boxFor(size: LoaderSize | undefined) {
-  if (typeof size === "number") return Math.max(16, size);
-  return size === "large" ? 64 : 26;
+  // Sized so the liquid fill inside the "P" is actually legible: below ~34dp
+  // the glyph shrank to ~14px and the animation read as a static dot.
+  if (typeof size === "number") return Math.max(28, size);
+  return size === "large" ? 84 : 36;
 }
 
 export interface LogoLoaderProps {
@@ -65,9 +67,9 @@ export const LogoLoader = memo(function LogoLoader({
 }: LogoLoaderProps) {
   const reduced = useReducedMotion();
   const D = boxFor(size);
-  const glyphH = Math.round(D * 0.56);
+  const glyphH = Math.round(D * 0.6);
   const glyphW = Math.round(glyphH * MARK_RATIO);
-  const ring = Math.max(1.5, Math.round(D * 0.055 * 2) / 2);
+  const ring = Math.max(2.5, Math.round(D * 0.07 * 2) / 2);
   const mono = !!color && !ACCENT_FAMILY.has(color.toLowerCase());
   const big = D >= 44;
 
@@ -93,13 +95,14 @@ export const LogoLoader = memo(function LogoLoader({
     spin.setValue(0);
     fill.setValue(0);
     const anim = Animated.parallel([
-      Animated.loop(Animated.timing(spin, { toValue: 1, duration: 1050, easing: Easing.linear, ...opts })),
+      Animated.loop(Animated.timing(spin, { toValue: 1, duration: 1300, easing: Easing.linear, ...opts })),
+      // Slow, deliberate fill → hold → drain so the motion reads at a glance.
       Animated.loop(Animated.sequence([
-        Animated.timing(fill, { toValue: 1, duration: 760, easing: Easing.out(Easing.cubic), ...opts }),
-        Animated.delay(220),
-        Animated.timing(fill, { toValue: 2, duration: 620, easing: Easing.in(Easing.cubic), ...opts }),
+        Animated.timing(fill, { toValue: 1, duration: 1050, easing: Easing.inOut(Easing.cubic), ...opts }),
+        Animated.delay(320),
+        Animated.timing(fill, { toValue: 2, duration: 850, easing: Easing.inOut(Easing.cubic), ...opts }),
         Animated.timing(fill, { toValue: 0, duration: 0, ...opts }),
-        Animated.delay(120),
+        Animated.delay(180),
       ])),
       Animated.loop(Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 860, easing: Easing.inOut(Easing.sin), ...opts }),
@@ -163,7 +166,7 @@ export const LogoLoader = memo(function LogoLoader({
           {/* ghost vessel */}
           <Image
             source={MARK_MONO}
-            style={{ position: "absolute", width: glyphW, height: glyphH, tintColor: mono ? color : C.white, opacity: mono ? 0.28 : 0.13 }}
+            style={{ position: "absolute", width: glyphW, height: glyphH, tintColor: mono ? color : C.white, opacity: mono ? 0.3 : 0.2 }}
             resizeMode="contain"
           />
           {/* liquid fill through a counter-translated clip */}

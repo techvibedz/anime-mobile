@@ -4,9 +4,9 @@ import {
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -101,7 +101,7 @@ export default function NotificationsScreen() {
           keyExtractor={(n) => n.id}
           showsVerticalScrollIndicator={false}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}

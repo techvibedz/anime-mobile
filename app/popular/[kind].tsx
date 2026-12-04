@@ -9,9 +9,9 @@ import {
   View,
   Text,
   FlatList,
-  RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader } from "../../components/LogoLoader";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -107,7 +107,7 @@ export default function PopularScreen() {
           contentContainerStyle={{ paddingHorizontal: PAD, paddingBottom: insets.bottom + 24, paddingTop: 4, rowGap: GAP }}
           columnWrapperStyle={cards.columnWrapperStyle}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
           ListHeaderComponent={listHeader}
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}

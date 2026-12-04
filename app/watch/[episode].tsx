@@ -3540,7 +3540,7 @@ export default function WatchScreen() {
                 </Pressable>
               )}
               <Pressable onPress={shareMoment} style={ss.iconBtn} hitSlop={6} accessibilityLabel={t.momentShare} disabled={sharingMoment}>
-                {sharingMoment ? <LogoLoader size={24} color={C.white} /> : <Ionicons name="share-social-outline" size={18} color={C.white} />}
+                {sharingMoment ? <LogoLoader size={32} color={C.white} /> : <Ionicons name="share-social-outline" size={18} color={C.white} />}
               </Pressable>
               {renderDownloadBtn()}
               {renderPartyBtn()}
@@ -3571,7 +3571,7 @@ export default function WatchScreen() {
             >
               <View style={ss.playBtnRing} pointerEvents="none" />
               {isBuffering && !isPlayerPaused ? (
-                <LogoLoader size={58} />
+                <LogoLoader size={70} />
               ) : (
                 <Ionicons
                   name={isPlayerPaused ? "play" : "pause"}

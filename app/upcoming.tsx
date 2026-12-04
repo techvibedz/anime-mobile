@@ -2,7 +2,8 @@
 // remains scrollable. Cards open the metadata detail page before release.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, Pressable, FlatList, RefreshControl, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, StyleSheet } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { LogoLoader } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -222,7 +223,7 @@ export default function UpcomingScreen() {
             </View>
           }
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}
           ListFooterComponent={loadingMore ? <LogoLoader color={C.accent} style={{ marginVertical: 20 }} /> : null}

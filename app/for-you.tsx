@@ -10,11 +10,11 @@ import {
   Animated,
   FlatList,
   Pressable,
-  RefreshControl,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { LogoLoader } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { Image } from "expo-image";
@@ -213,7 +213,7 @@ export default function ForYouScreen() {
           maxToRenderPerBatch={6}
           windowSize={7}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
         />
       )}

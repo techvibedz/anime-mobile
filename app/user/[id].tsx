@@ -4,9 +4,9 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  RefreshControl,
   Pressable,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
@@ -176,7 +176,7 @@ export default function UserDetailScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 40 }}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} />
+          <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} />
         }
       >
         {/* Profile header */}

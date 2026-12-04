@@ -9,7 +9,6 @@ import {
   StyleSheet,
   Modal,
   I18nManager,
-  RefreshControl,
   Animated,
   Easing,
   Keyboard,
@@ -18,6 +17,7 @@ import {
   type NativeSyntheticEvent,
   type NativeScrollEvent,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router, useFocusEffect } from "expo-router";
@@ -516,9 +516,10 @@ export default function AnimeDetailScreen() {
         onScroll={onDetailScroll}
         scrollEventThrottle={16}
         refreshControl={
-          <RefreshControl
+          <LogoRefreshControl
             refreshing={refreshing}
             onRefresh={reload}
+            indicatorTop={insets.top + 64}
             tintColor={C.accent}
             colors={[C.accent]}
             progressBackgroundColor={C.void}

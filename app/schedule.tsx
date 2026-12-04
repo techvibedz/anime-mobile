@@ -16,9 +16,9 @@ import {
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
@@ -135,7 +135,7 @@ export default function ScheduleScreen() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 30, gap: 10 }}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}

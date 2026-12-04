@@ -8,12 +8,12 @@ import {
   TextInput,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
   Animated,
   Easing,
   useWindowDimensions,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -542,7 +542,7 @@ export default function SearchScreen() {
           onEndReached={loadMoreGenre}
           onEndReachedThreshold={0.5}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}

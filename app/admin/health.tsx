@@ -5,7 +5,8 @@
 // error logs from Supabase). Gated by isAdmin(); non-admins are bounced home.
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, RefreshControl, Animated, Easing } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, Animated, Easing } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { LogoLoader } from "../../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -196,7 +197,7 @@ export default function HealthScreen() {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 48 }}
-        refreshControl={<RefreshControl refreshing={false} onRefresh={() => void (isLive ? loadLive(win) : run())} tintColor={C.accent} />}
+        refreshControl={<LogoRefreshControl refreshing={false} onRefresh={() => void (isLive ? loadLive(win) : run())} tintColor={C.accent} />}
       >
         <View style={st.tabs}>
           {([["device", "فحص من جهازي", "phone-portrait-outline"], ["live", "كل المستخدمين", "people-outline"]] as const).map(([key, label, icon]) => {

@@ -6,9 +6,9 @@ import {
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -154,7 +154,7 @@ export default function MyListScreen() {
           contentContainerStyle={{ padding: PAD, paddingBottom: insets.bottom + 100, rowGap: GAP }}
           columnWrapperStyle={cards.columnWrapperStyle}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}

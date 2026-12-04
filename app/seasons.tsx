@@ -8,9 +8,13 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  View, Text, Pressable, FlatList, RefreshControl,
+  View,
+  Text,
+  Pressable,
+  FlatList,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { LoaderOverlay } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -122,7 +126,7 @@ export default function SeasonsScreen() {
         contentContainerStyle={{ paddingHorizontal: PAD, paddingBottom: insets.bottom + 24, paddingTop: 4, rowGap: GAP }}
         columnWrapperStyle={cards.columnWrapperStyle}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+          <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
         }
         ListHeaderComponent={
           <View style={s.listHead}>

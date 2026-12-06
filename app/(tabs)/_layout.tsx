@@ -45,7 +45,14 @@ export default function TabLayout() {
 
 function FloatingNav({ state, navigation }: any) {
   const insets = useSafeAreaInsets();
-  const manga = state.routes[state.index]?.name === "manga";
+  // Optimistic selection: the tapped tab lights up (and the bubble starts
+  // sliding) in its own tiny commit, BEFORE the tab switch. navigate() runs a
+  // frame later — its commit (showing the screen, focus effects) used to
+  // delay any visual response, so fast tapping felt laggy.
+  const [pendingIndex, setPendingIndex] = useState<number | null>(null);
+  useEffect(() => { setPendingIndex(null); }, [state.index]);
+  const shownIndex = pendingIndex ?? state.index;
+  const manga = state.routes[shownIndex]?.name === "manga";
   // Pre-mount the other tabs one at a time after launch, so the first visit to
   // each doesn't mount-and-flash, without blocking home's first frames.
   useEffect(() => {
@@ -72,7 +79,7 @@ function FloatingNav({ state, navigation }: any) {
     });
     if (i === 0) setItemW(width);
   };
-  const targetX = itemX[state.index];
+  const targetX = itemX[shownIndex];
   useEffect(() => {
     if (targetX == null) return;
     if (!placed.current || reduced) {
@@ -101,7 +108,7 @@ function FloatingNav({ state, navigation }: any) {
           />
         ) : null}
         {TABS.map((tab, i) => {
-          const active = state.index === i;
+          const active = shownIndex === i;
           const tint = manga ? (active ? M.ink : M.muted) : active ? C.accent : C.textSecondary;
           return (
             <Pressable
@@ -110,8 +117,17 @@ function FloatingNav({ state, navigation }: any) {
               accessibilityLabel={tab.label}
               accessibilityState={{ selected: active }}
               onPress={() => {
-                const event = navigation.emit({ type: "tabPress", target: state.routes[i].key, canPreventDefault: true });
-                if (!active && !event.defaultPrevented) navigation.navigate(state.routes[i].name);
+                const route = state.routes[i];
+                if (active) {
+                  navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
+                  return;
+                }
+                setPendingIndex(i);
+                requestAnimationFrame(() => {
+                  const event = navigation.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
+                  if (event.defaultPrevented) setPendingIndex(null);
+                  else navigation.navigate(route.name);
+                });
               }}
               onLayout={onItemLayout(i)}
               style={({ pressed }) => [ss.navItem, pressed && ss.navItemPressed]}

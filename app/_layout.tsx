@@ -74,7 +74,40 @@ const NAV_THEME = {
   colors: { ...DarkTheme.colors, background: C.void, card: C.void, primary: C.accent, text: C.text, border: C.line },
 };
 
-function AuthGate() {
+// Root Stack props hoisted to module scope so they stay referentially stable:
+// inline arrows here made every AuthGate re-render rebuild all descriptors.
+const STACK_SCREEN_LAYOUT = ({ children }: { children: React.ReactNode }) => <GlassScreenLayout>{children}</GlassScreenLayout>;
+// Stack pushes/pops run a fade; Liquid Glass capture must be paused in the
+// SAME commit that mounts the new screen (lib/glassPause — first opens from
+// the sidebar stayed blank). Bottom-tab switches live inside "(tabs)" and
+// never change this key, so they don't pause.
+const STACK_LAYOUT = ({ state, children }: { state: { index: number; routes: { key: string }[] }; children: React.ReactNode }) => (
+  <GlassNavGate focusedKey={state.routes[state.index]?.key ?? ""}>{children}</GlassNavGate>
+);
+// Hold the Liquid Glass pause until the native fade has really ended
+// (lib/glassPause) — a fixed timer let slow first opens go black.
+const STACK_SCREEN_LISTENERS = ({ route }: { route: { key: string } }) => ({
+  transitionStart: () => glassTransitionStart(route.key),
+  transitionEnd: () => glassTransitionEnd(route.key),
+});
+const STACK_SCREEN_OPTIONS = {
+  headerShown: false,
+  contentStyle: { backgroundColor: C.bg },
+  animation: "fade" as const,
+  // Rapid-navigation memory/CPU guard. Backgrounded screens in the stack
+  // (e.g. a chain of detail pages opened via "related anime") otherwise keep
+  // re-rendering their heavy trees whenever a late async result lands, and
+  // their native views stay attached. freezeOnBlur suspends every off-top
+  // screen (react-freeze) so only the focused screen does work.
+  freezeOnBlur: true,
+};
+
+// Auth redirects need the current route, but useSegments() re-renders its
+// component on EVERY navigation. Living in AuthGate it re-rendered the whole
+// root Stack (40 screens, inline layout/listener props → every descriptor
+// rebuilt) on each tab tap / page push — pure JS time added to every switch.
+// Isolated here it re-renders only this null component.
+function AuthRedirect() {
   const { user, ready, isConfigured } = useAuth();
   const router = useRouter();
   const segments = useSegments();
@@ -103,6 +136,13 @@ function AuthGate() {
       });
     }
   }, [user, ready, isConfigured, segments, router]);
+
+  return null;
+}
+
+function AuthGate() {
+  const { user, ready } = useAuth();
+  const router = useRouter();
 
   // Hydrate cloud data once on sign-in — and at most every few minutes per
   // user. This used to re-pull three full tables on every relaunch, so opening
@@ -354,36 +394,12 @@ function AuthGate() {
 
   return (
     <ThemeProvider value={NAV_THEME}>
+      <AuthRedirect />
       <Stack
-        screenLayout={({ children }) => <GlassScreenLayout>{children}</GlassScreenLayout>}
-        // Stack pushes/pops run a fade; Liquid Glass capture must be paused in
-        // the SAME commit that mounts the new screen (lib/glassPause — first
-        // opens from the sidebar stayed blank). Bottom-tab switches live inside
-        // "(tabs)" and never change this key, so they don't pause.
-        layout={({ state, children }) => (
-          <GlassNavGate focusedKey={state.routes[state.index]?.key ?? ""}>{children}</GlassNavGate>
-        )}
-        // Hold the Liquid Glass pause until the native fade has really ended
-        // (lib/glassPause) — a fixed timer let slow first opens go black.
-        screenListeners={({ route }) => ({
-          transitionStart: () => glassTransitionStart(route.key),
-          transitionEnd: () => glassTransitionEnd(route.key),
-        })}
-        screenOptions={{
-          headerShown: false,
-          contentStyle: { backgroundColor: C.bg },
-          animation: "fade",
-          // Rapid-navigation memory/CPU guard. Backgrounded screens in the stack
-          // (e.g. a chain of detail pages opened via "related anime") otherwise
-          // keep re-rendering their heavy trees — 80-episode grids, poster/banner
-          // images — whenever a late async result (AniList / Supabase / download
-          // tick) lands, and their native views stay attached. freezeOnBlur
-          // suspends every off-top screen (react-freeze) so only the focused
-          // screen does work; react-native-screens detaches the rest. This is the
-          // fix for the progressive slowdown / "stuck" state after hopping
-          // through many pages.
-          freezeOnBlur: true,
-        }}
+        screenLayout={STACK_SCREEN_LAYOUT}
+        layout={STACK_LAYOUT}
+        screenListeners={STACK_SCREEN_LISTENERS}
+        screenOptions={STACK_SCREEN_OPTIONS}
       >
         <Stack.Screen name="(auth)" />
         <Stack.Screen name="(tabs)" />

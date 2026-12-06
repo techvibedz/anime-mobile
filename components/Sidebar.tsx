@@ -95,7 +95,12 @@ function Sidebar() {
 
   const go = (path: string) => {
     closeSidebar();
-    router.push(path as any);
+    // Push one frame later. Pushing in the same tick put the new screen's
+    // whole mount into the close commit, so the drawer sat frozen on screen
+    // until the page had built (felt like a laggy tap, worst on first opens).
+    // closeSidebar commits first and its effect hands the slide-out to the
+    // native driver; the push then mounts while the drawer is already moving.
+    requestAnimationFrame(() => router.push(path as any));
   };
   const share = () => {
     closeSidebar();

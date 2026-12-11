@@ -4,14 +4,16 @@
 // (fetchNewsArticle). No browser redirect — the article reads in-app, in Arabic.
 
 import { useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, ActivityIndicator, Alert } from "react-native";
 import { Image } from "expo-image";
 import { WebView } from "react-native-webview";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { getNewsItem, fetchNewsArticle, isNewsPostBlocked, type ArticleBlock } from "../../lib/news";
+import { getNewsItem, fetchNewsArticle, isNewsPostBlocked, hideNewsPost, type ArticleBlock } from "../../lib/news";
+import { useAuth } from "../../lib/auth";
+import { isAdmin } from "../../lib/presence";
 import { C, R, S, AR } from "../../lib/theme";
 import { t } from "../../lib/i18n";
 import { Aurora } from "../../components/ScreenChrome";
@@ -20,6 +22,32 @@ export default function NewsDetailScreen() {
   const insets = useSafeAreaInsets();
   const { id } = useLocalSearchParams<{ id: string }>();
   const item = useMemo(() => getNewsItem(Number(id)), [id]);
+  const { user } = useAuth();
+  const admin = isAdmin(user?.email);
+
+  // Admin only: hide this post for every user, then leave the screen.
+  const askHide = () => {
+    Alert.alert(t.newsHideTitle, t.newsHideBody, [
+      { text: t.newsHideCancel, style: "cancel" },
+      {
+        text: t.newsHideConfirm,
+        style: "destructive",
+        onPress: async () => {
+          if (await hideNewsPost(Number(id))) router.back();
+          else Alert.alert(t.newsHideFailed);
+        },
+      },
+    ]);
+  };
+  const HideBtn = admin ? (
+    <Pressable
+      onPress={askHide}
+      hitSlop={8}
+      style={({ pressed }) => [s.backBtn, s.hideBtn, { top: insets.top + 8 }, pressed && s.backBtnPressed]}
+    >
+      <Ionicons name="eye-off-outline" size={21} color={C.bone} />
+    </Pressable>
+  ) : null;
 
   // undefined = loading · null = couldn't load (fall back to excerpt) · [] none.
   const [blocks, setBlocks] = useState<ArticleBlock[] | null | undefined>(undefined);
@@ -51,6 +79,7 @@ export default function NewsDetailScreen() {
       <View style={[s.root, s.center, { paddingTop: insets.top }]}>
         <Aurora />
         {BackBtn}
+      {HideBtn}
         <View style={s.missingIcon}>
           <Ionicons name="newspaper-outline" size={36} color={C.accent} />
         </View>
@@ -129,6 +158,7 @@ export default function NewsDetailScreen() {
           top). The WebView itself is also zoom-locked + CSS-clipped so it
           can't escape its bounds and cover this button. */}
       {BackBtn}
+      {HideBtn}
     </View>
   );
 }
@@ -210,6 +240,7 @@ const s = StyleSheet.create({
     backgroundColor: C.overlayMedium, borderWidth: 1, borderColor: C.glassBorder,
     alignItems: "center", justifyContent: "center",
   },
+  hideBtn: { left: undefined, right: S.paddingContent, backgroundColor: "rgba(239,68,68,0.28)", borderColor: "rgba(239,68,68,0.55)" },
   backBtnPressed: { backgroundColor: C.surfaceLight, transform: [{ scale: 0.94 }] },
 
   hero: { height: 300, backgroundColor: C.surfaceLight },

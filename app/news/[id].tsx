@@ -12,7 +12,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { getNewsItem, fetchNewsArticle, type ArticleBlock } from "../../lib/news";
+import { getNewsItem, fetchNewsArticle, isNewsPostBlocked, type ArticleBlock } from "../../lib/news";
 import { C, R, S, AR } from "../../lib/theme";
 import { t } from "../../lib/i18n";
 import { Aurora } from "../../components/ScreenChrome";
@@ -27,7 +27,12 @@ export default function NewsDetailScreen() {
   useEffect(() => {
     let alive = true;
     fetchNewsArticle(Number(id))
-      .then((b) => alive && setBlocks(b))
+      .then((b) => {
+        if (!alive) return;
+        // Body tripped the safety filter → leave instead of showing the hero.
+        if (b === null && isNewsPostBlocked(Number(id))) { router.back(); return; }
+        setBlocks(b);
+      })
       .catch(() => alive && setBlocks(null));
     return () => { alive = false; };
   }, [id]);

@@ -28,6 +28,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { translateToArabic } from "./translate";
 import { fetchHtml } from "./scraper/direct";
+import { refreshHiddenNews, isHiddenNews, hideNews } from "./newsHidden";
 import { isSafeNews, isSafeArticleText, quotedTitles, shortQuery, pickMedia, isUnsafeMedia, normTitle, type AlMedia } from "./newsSafety";
 
 export { isSafeNews, quotedTitles };
@@ -205,9 +206,24 @@ async function classify(posts: NewsItem[], english: Map<number, string>): Promis
   return { safe, held };
 }
 
-/** Sync: has this post been judged unsafe (detail screen closes itself). */
+/** Sync: has this post been judged unsafe or hidden by the admin (detail screen closes itself). */
 export function isNewsPostBlocked(id: number): boolean {
-  return verdicts?.[id] === 1;
+  return verdicts?.[id] === 1 || isHiddenNews(id);
+}
+
+/**
+ * Admin only: hide a post for every user (shared list, RLS-enforced) and drop
+ * it from this session's feed. Returns false if the server refused.
+ */
+export async function hideNewsPost(id: number): Promise<boolean> {
+  const english = englishTitles.get(id) ?? registry.get(id)?.title;
+  const ok = await hideNews(id, english);
+  if (ok) {
+    feed = feed.filter((n) => n.id !== id);
+    registry.delete(id);
+    articleCache.delete(id);
+  }
+  return ok;
 }
 
 /** Permanently block a post (e.g. its body tripped the keyword guard). */
@@ -382,7 +398,7 @@ async function translateItem(n: NewsItem): Promise<void> {
  */
 export async function fetchNewsPage(page: number): Promise<{ items: NewsItem[]; hasMore: boolean; retryInMs: number }> {
   const need = (page + 1) * PAGE_SIZE;
-  await retryHeld();
+  await Promise.all([retryHeld(), refreshHiddenNews()]);
   // Top of the feed: if the newest posts are only briefly blocked by AniList's
   // back-off, wait it out once so the first screen isn't missing them.
   if (page === 0 && held.length && newsCheckCooldownMs() > 0 && newsCheckCooldownMs() <= 3000) {
@@ -399,7 +415,7 @@ export async function fetchNewsPage(page: number): Promise<{ items: NewsItem[]; 
     pages++;
     if (malPage === before) break; // index fetch failed — don't spin
   }
-  const items = feed.slice(0, need);
+  const items = feed.filter((n) => !isHiddenNews(n.id)).slice(0, need);
   await mapLimit(items, 8, translateItem); // no-op for already-translated items
   if (items.length) {
     AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(items.slice(0, PAGE_SIZE))).catch(() => {});
@@ -422,7 +438,9 @@ export async function getCachedNewsFirstPage(): Promise<NewsItem[] | null> {
     const raw = await AsyncStorage.getItem(FEED_CACHE_KEY);
     if (!raw) return null;
     const v = await loadVerdicts();
-    const items = (JSON.parse(raw) as NewsItem[]).filter((n) => n && n.id && v[n.id] === 0); // only posts already judged SAFE
+    await refreshHiddenNews().catch(() => {});
+    const items = (JSON.parse(raw) as NewsItem[])
+      .filter((n) => n && n.id && v[n.id] === 0 && !isHiddenNews(n.id)); // only SAFE, not admin-hidden
     for (const n of items) if (!registry.has(n.id)) registry.set(n.id, n);
     return items.length ? items : null;
   } catch {
@@ -517,12 +535,22 @@ export async function fetchNewsArticle(id: number): Promise<ArticleBlock[] | nul
 
   // Safety net for deep links / stale screens: never render a blocked post.
   if ((await loadVerdicts())[id] === 1) return null;
+  await refreshHiddenNews();
+  if (isHiddenNews(id)) return null;
   const item = registry.get(id);
   const url = item?.url || `${MAL}/news/${id}`;
   const html = await fetchHtml(url, `${MAL}/`).catch(() => null);
   if (!html) return null;
 
   const inner = extractArticleDiv(html);
+  // Body guard: the English article text (and page title) must pass the
+  // keyword net too — a clean headline can still front an adult story.
+  const pageTitle = html.match(/<meta property="og:title" content="([^"]+)"/i)?.[1] || "";
+  const englishBody = decodeEntities(stripTags(inner || "")) + " " + decodeEntities(pageTitle);
+  if (!isSafeArticleText(englishBody)) {
+    await blockPost(id);
+    return null;
+  }
   let blocks = inner ? parseArticle(inner) : [];
   if (!blocks.length) {
     // Markup drift fallback: og:description always ships with the page, so the
@@ -544,6 +572,8 @@ export async function fetchNewsArticle(id: number): Promise<ArticleBlock[] | nul
 /** Drop the session caches so a pull-to-refresh re-fetches everything. */
 export function resetNews(): void {
   feed = [];
+  held = [];
+  englishTitles.clear();
   malPage = 0;
   exhausted = false;
   registry.clear();

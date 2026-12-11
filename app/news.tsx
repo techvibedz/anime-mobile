@@ -6,7 +6,7 @@
 // a card opens the full article in-app (app/news/[id].tsx).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, Pressable, FlatList, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, StyleSheet, Alert } from "react-native";
 import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
@@ -14,7 +14,9 @@ import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { fetchNewsPage, getCachedNewsFirstPage, resetNews, type NewsItem } from "../lib/news";
+import { fetchNewsPage, getCachedNewsFirstPage, resetNews, hideNewsPost, type NewsItem } from "../lib/news";
+import { useAuth } from "../lib/auth";
+import { isAdmin } from "../lib/presence";
 import { C, R, S, AR, F } from "../lib/theme";
 import { t } from "../lib/i18n";
 import { Aurora, ScreenHeader, OfflineNotice } from "../components/ScreenChrome";
@@ -23,6 +25,8 @@ import { useOnlineStatus } from "../lib/net";
 export default function NewsScreen() {
   const insets = useSafeAreaInsets();
   const { online } = useOnlineStatus();
+  const { user } = useAuth();
+  const admin = isAdmin(user?.email);
   const [items, setItems] = useState<NewsItem[] | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -141,6 +145,27 @@ export default function NewsScreen() {
     loadFirst();
   }, [loadFirst]);
 
+  // Admin only: hide a post for every user (RLS rejects anyone else).
+  const askHide = useCallback((n: NewsItem) => {
+    Alert.alert(t.newsHideTitle, t.newsHideBody, [
+      { text: t.newsHideCancel, style: "cancel" },
+      {
+        text: t.newsHideConfirm,
+        style: "destructive",
+        onPress: async () => {
+          // Optimistic: gone at once; restored if the server refuses.
+          setItems((prev) => prev?.filter((x) => x.id !== n.id) ?? prev);
+          const ok = await hideNewsPost(n.id);
+          if (!ok) {
+            Alert.alert(t.newsHideFailed);
+            const { items: all } = await fetchNewsPage(pageRef.current).catch(() => ({ items: [] as NewsItem[] }));
+            if (all.length && alive.current) setItems(all);
+          }
+        },
+      },
+    ]);
+  }, []);
+
   const openArticle = useCallback((n: NewsItem) => {
     router.push(`/news/${n.id}`);
   }, []);
@@ -172,7 +197,7 @@ export default function NewsScreen() {
           ListFooterComponent={
             loadingMore ? <View style={s.footer}><LogoLoader color={C.accent} /></View> : null
           }
-          renderItem={({ item }) => <NewsCard item={item} onPress={openArticle} />}
+          renderItem={({ item }) => <NewsCard item={item} onPress={openArticle} onHide={admin ? askHide : undefined} />}
         />
       )}
     </View>
@@ -183,10 +208,11 @@ export default function NewsScreen() {
  * Edge-to-edge thumbnail under an ink gradient (keeps the headline legible over
  * any image), then a meta row (source chip · time-ago), a bold Cairo headline
  * and a two-line excerpt — SUMI ink surface, ember hairline, soft black lift. */
-function NewsCard({ item, onPress }: { item: NewsItem; onPress: (n: NewsItem) => void }) {
+function NewsCard({ item, onPress, onHide }: { item: NewsItem; onPress: (n: NewsItem) => void; onHide?: (n: NewsItem) => void }) {
   return (
     <Pressable
       onPress={() => onPress(item)}
+      onLongPress={onHide ? () => onHide(item) : undefined}
       style={({ pressed }) => [s.card, pressed && s.cardPressed]}
     >
       {item.image ? (
@@ -217,6 +243,13 @@ function NewsCard({ item, onPress }: { item: NewsItem; onPress: (n: NewsItem) =>
         <View style={s.readRow}>
           <Text style={s.readText}>{t.newsRead}</Text>
           <Ionicons name="arrow-back" size={14} color={C.ember} />
+          {onHide ? (
+            // Admin-only control: hide this post for every user.
+            <Pressable onPress={() => onHide(item)} hitSlop={10} style={({ pressed }) => [s.hideBtn, pressed && { opacity: 0.7 }]}>
+              <Ionicons name="eye-off-outline" size={14} color={C.bone} />
+              <Text style={s.hideText}>{t.newsHide}</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
     </Pressable>
@@ -227,6 +260,12 @@ const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.bg },
   center: { flex: 1, alignItems: "center", justifyContent: "center", padding: 40 },
   footer: { paddingVertical: 22, alignItems: "center" },
+  hideBtn: {
+    flexDirection: "row", alignItems: "center", marginStart: "auto",
+    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999,
+    backgroundColor: "rgba(239,68,68,0.18)", borderWidth: 1, borderColor: "rgba(239,68,68,0.45)",
+  },
+  hideText: { color: C.bone, fontSize: 12, fontFamily: AR.medium, marginStart: 4 },
   intro: {
     color: C.textSecondary, fontSize: 12.5, lineHeight: 20, textAlign: "right",
     fontFamily: AR.medium, marginBottom: 16, marginTop: 2,

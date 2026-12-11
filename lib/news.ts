@@ -28,6 +28,9 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { translateToArabic } from "./translate";
 import { fetchHtml } from "./scraper/direct";
+import { isSafeNews, isSafeArticleText, quotedTitles, shortQuery, judgeTitle, type AlMedia } from "./newsSafety";
+
+export { isSafeNews, quotedTitles };
 
 const MAL = "https://myanimelist.net";
 const PAGE_SIZE = 20; // == MAL index page size, so one app page == one GET
@@ -46,30 +49,17 @@ export interface NewsItem {
   comments: number;
 }
 
-/* ── NSFW guard ─────────────────────────────────────────────────
- * Keyword net over the English headline — MAL's editorial news feed rarely
- * covers adult titles, but when it does (eroge/18+ announcements) the post
- * never reaches the screen. Exported + self-tested (see bottom). */
-const NSFW_RE = /(\bhentai\b|\becchi\b|\bnsfw\b|18\s*\+|\br-?18\b|\beroge\b|\bporn\b|\bdoujinshi?\b|\badult (?:game|visual novel)\b)/i;
+/* ── Brand safety ─────────────────────────────────────────────
+ * Rules live in lib/newsSafety.ts (pure + unit-tested). This section runs the
+ * AniList subject check and caches a permanent verdict per MAL post id.
+ *
+ * STRICT by design: a post is shown only once it has a SAFE verdict. If
+ * AniList can't answer (429 / outage), unverified posts that quote a work are
+ * held back (not cached) and retried on the next load — they never "fail open".
+ * Posts that quote no work are judged by the keyword guard alone. */
 
-export function isSafeNews(title: string): boolean {
-  return !NSFW_RE.test(title);
-}
-
-/* ── Adult-subject filter ───────────────────────
- * MAL headlines quote the work they're about ('Killing Bites', 'Hagure Idol:
- * Jigoku-hen'). All quoted titles of an index page are searched on AniList in
- * ONE batched GraphQL request (~0.5s); for each title the most popular entry
- * whose romaji/english/synonym EXACTLY matches decides — isAdult or a
- * Hentai/Ecchi genre drops the article. Exact + most-popular matching avoids
- * false hits on lookalike titles ('Magi' vs an adult 'Magi Magic').
- * Verdicts are permanent per post, so they're cached on disk; network failures
- * fail OPEN (not cached) so an AniList outage can't empty the feed — the
- * headline keyword guard still applies. */
-
-const BLOCKED_GENRES = ["Hentai", "Ecchi"];
-const VERDICT_KEY = "news-adult-verdicts-v2";
-const VERDICT_MAX = 600;
+const VERDICT_KEY = "news-adult-verdicts-v3"; // v3: stricter rules → re-judge everything
+const VERDICT_MAX = 1200;
 let verdicts: Record<string, 0 | 1> | null = null;
 
 async function loadVerdicts(): Promise<Record<string, 0 | 1>> {
@@ -89,60 +79,30 @@ function saveVerdicts(): void {
   AsyncStorage.setItem(VERDICT_KEY, JSON.stringify(verdicts)).catch(() => {});
 }
 
-/** Exported for the self-check: the work titles a headline quotes ('…'). */
-export function quotedTitles(headline: string): string[] {
-  const out: string[] = [];
-  const re = /['‘’]([^'‘’]{2,80})['‘’]/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(headline)) && out.length < 2) out.push(m[1].trim());
-  return out;
-}
+const AL_FIELDS = "isAdult genres popularity synonyms title{romaji english native} tags{name rank isAdult}";
 
-const normTitle = (s: string | null | undefined) =>
-  (s || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "");
-
-interface AlMedia {
-  isAdult: boolean;
-  genres: string[] | null;
-  popularity: number | null;
-  synonyms: string[] | null;
-  title: { romaji: string | null; english: string | null } | null;
-}
-
-/** Returns the set of ids judged adult, or null when AniList couldn't answer. */
-async function anilistAdultCheck(queries: { id: number; q: string }[]): Promise<Set<number> | null> {
-  if (!queries.length) return new Set();
+async function anilistBatch(queries: string[]): Promise<AlMedia[][] | null> {
   const vars: Record<string, string> = {};
   const decl: string[] = [];
   const body: string[] = [];
-  queries.forEach((x, i) => {
-    vars[`q${i}`] = x.q;
+  queries.forEach((q, i) => {
+    vars[`q${i}`] = q;
     decl.push(`$q${i}:String`);
-    body.push(`r${i}:Page(perPage:6){media(search:$q${i}){isAdult genres popularity synonyms title{romaji english}}}`);
+    body.push(`r${i}:Page(perPage:8){media(search:$q${i}){${AL_FIELDS}}}`);
   });
-  const query = `query(${decl.join(",")}){${body.join(" ")}}`;
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 8000);
+  const t = setTimeout(() => ctrl.abort(), 9000);
   try {
     const res = await fetch("https://graphql.anilist.co", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query, variables: vars }),
+      body: JSON.stringify({ query: `query(${decl.join(",")}){${body.join(" ")}}`, variables: vars }),
       signal: ctrl.signal,
     });
     if (!res.ok) return null;
     const j = await res.json();
     if (!j?.data) return null;
-    const bad = new Set<number>();
-    queries.forEach((x, i) => {
-      const want = normTitle(x.q);
-      const media: AlMedia[] = j.data[`r${i}`]?.media || [];
-      const best = media
-        .filter((m) => [m.title?.romaji, m.title?.english, ...(m.synonyms || [])].some((s) => normTitle(s) === want))
-        .sort((a, b) => (b.popularity || 0) - (a.popularity || 0))[0];
-      if (best && (best.isAdult || (best.genres || []).some((g) => BLOCKED_GENRES.includes(g)))) bad.add(x.id);
-    });
-    return bad;
+    return queries.map((_, i) => (j.data[`r${i}`]?.media || []) as AlMedia[]);
   } catch {
     return null;
   } finally {
@@ -151,21 +111,69 @@ async function anilistAdultCheck(queries: { id: number; q: string }[]): Promise<
 }
 
 /**
- * Ids of articles whose subject is adult content. `titles` are the ENGLISH
- * headlines (captured before translation mutates the items).
+ * Returns the set of ids judged unsafe, or null when AniList couldn't answer.
+ * Each quoted title is searched twice in ONE request: the full title and a
+ * shortened, season-stripped form (AniList search misses many long titles).
  */
-async function adultNewsIds(titles: { id: number; title: string }[]): Promise<Set<number>> {
+async function anilistAdultCheck(queries: { id: number; q: string }[]): Promise<Set<number> | null> {
+  if (!queries.length) return new Set();
+  const strings: string[] = [];
+  const idx = queries.map((x) => {
+    const full = strings.push(x.q) - 1;
+    const sq = shortQuery(x.q);
+    const short = sq && sq !== x.q ? strings.push(sq) - 1 : -1;
+    return { full, short };
+  });
+  let lists = await anilistBatch(strings);
+  if (!lists) {
+    // One polite retry (429 bursts clear quickly) before giving up.
+    await new Promise((r) => setTimeout(r, 2500));
+    lists = await anilistBatch(strings);
+  }
+  if (!lists) return null;
+  const bad = new Set<number>();
+  queries.forEach((x, i) => {
+    const { full, short } = idx[i];
+    const cand = [lists![full], short >= 0 ? lists![short] : []];
+    if (judgeTitle(x.q, cand)) bad.add(x.id);
+  });
+  return bad;
+}
+
+/**
+ * Ids of articles that must NOT be shown. `titles` are the ENGLISH headlines
+ * (captured before translation mutates the items). Includes unverified posts
+ * when AniList is unreachable (held back, not cached).
+ */
+async function blockedNewsIds(titles: { id: number; title: string }[]): Promise<Set<number>> {
   const v = await loadVerdicts();
+  const held = new Set<number>();
   const pending = titles.filter((n) => v[n.id] === undefined);
   if (pending.length) {
-    const queries = pending.flatMap((n) => quotedTitles(n.title).map((q) => ({ id: n.id, q })));
+    const noSubject = pending.filter((n) => quotedTitles(n.title).length === 0);
+    for (const n of noSubject) v[n.id] = 0; // keyword guard already passed upstream
+    const withSubject = pending.filter((n) => quotedTitles(n.title).length > 0);
+    const queries = withSubject.flatMap((n) => quotedTitles(n.title).map((q) => ({ id: n.id, q })));
     const bad = await anilistAdultCheck(queries);
-    if (bad) {
-      for (const n of pending) v[n.id] = bad.has(n.id) ? 1 : 0;
-      saveVerdicts();
-    }
+    if (bad) for (const n of withSubject) v[n.id] = bad.has(n.id) ? 1 : 0;
+    else for (const n of withSubject) held.add(n.id);
+    saveVerdicts();
   }
-  return new Set(titles.filter((n) => v[n.id] === 1).map((n) => n.id));
+  return new Set(titles.filter((n) => v[n.id] !== 0 || held.has(n.id)).map((n) => n.id));
+}
+
+/** Sync: has this post been judged unsafe (detail screen closes itself). */
+export function isNewsPostBlocked(id: number): boolean {
+  return verdicts?.[id] === 1;
+}
+
+/** Permanently block a post (e.g. its body tripped the keyword guard). */
+async function blockPost(id: number): Promise<void> {
+  const v = await loadVerdicts();
+  v[id] = 1;
+  saveVerdicts();
+  registry.delete(id);
+  feed = feed.filter((n) => n.id !== id);
 }
 
 /* ── HTML helpers ─────────────────────────────── */
@@ -281,9 +289,9 @@ async function fetchNextIndexPage(): Promise<void> {
   const seen = new Set(feed.map((n) => n.id));
   const fresh = batch.filter((n) => !seen.has(n.id));
   // Capture the ENGLISH headlines before translateItem rewrites them, then run
-  // the adult check and the translations side by side.
+  // the safety check and the translations side by side.
   const english = fresh.map((n) => ({ id: n.id, title: n.title }));
-  const [bad] = await Promise.all([adultNewsIds(english), mapLimit(fresh, 8, translateItem)]);
+  const [bad] = await Promise.all([blockedNewsIds(english), mapLimit(fresh, 8, translateItem)]);
   for (const n of fresh) {
     if (bad.has(n.id)) registry.delete(n.id);
     else feed.push(n);
@@ -333,7 +341,7 @@ export async function getCachedNewsFirstPage(): Promise<NewsItem[] | null> {
     const raw = await AsyncStorage.getItem(FEED_CACHE_KEY);
     if (!raw) return null;
     const v = await loadVerdicts();
-    const items = (JSON.parse(raw) as NewsItem[]).filter((n) => n && n.id && v[n.id] !== 1);
+    const items = (JSON.parse(raw) as NewsItem[]).filter((n) => n && n.id && v[n.id] === 0); // only posts already judged SAFE
     for (const n of items) if (!registry.has(n.id)) registry.set(n.id, n);
     return items.length ? items : null;
   } catch {

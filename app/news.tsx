@@ -28,19 +28,37 @@ export default function NewsScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const pageRef = useRef(0);
   const hasMoreRef = useRef(true);
-  const seenIds = useRef<Set<number>>(new Set());
   const firstLoading = useRef(false); // page 0 in flight (cached page may be showing)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const alive = useRef(true);
+  useEffect(() => () => {
+    alive.current = false;
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+  }, []);
 
-  const append = useCallback((batch: NewsItem[]) => {
-    const fresh = batch.filter((n) => !seenIds.current.has(n.id));
-    fresh.forEach((n) => seenIds.current.add(n.id));
-    setItems((prev) => [...(prev ?? []), ...fresh]);
+  // fetchNewsPage returns the WHOLE ordered list so far, so every result simply
+  // replaces the list. When some newer posts are still awaiting the safety
+  // check, re-ask after the suggested delay so they slot in at the top.
+  const scheduleRetry = useCallback((ms: number) => {
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    retryTimer.current = null;
+    if (!ms) return;
+    retryTimer.current = setTimeout(async () => {
+      retryTimer.current = null;
+      try {
+        const r = await fetchNewsPage(pageRef.current);
+        if (!alive.current) return;
+        if (r.items.length) setItems(r.items);
+        else if (!r.retryInMs) setItems((prev) => prev ?? []);
+        hasMoreRef.current = r.hasMore;
+        scheduleRetry(r.retryInMs);
+      } catch {}
+    }, ms);
   }, []);
 
   const loadFirst = useCallback(async (useCache = false) => {
     pageRef.current = 0;
     hasMoreRef.current = true;
-    seenIds.current.clear();
     firstLoading.current = true;
     let fresh = false;
     if (useCache) {
@@ -52,12 +70,15 @@ export default function NewsScreen() {
       setItems(null);
     }
     try {
-      const { items: batch, hasMore } = await fetchNewsPage(0);
+      const { items: batch, hasMore, retryInMs } = await fetchNewsPage(0);
       fresh = true;
+      if (!alive.current) return;
       hasMoreRef.current = hasMore;
-      seenIds.current = new Set(batch.map((n) => n.id));
       // Keep the cached page on screen if the network fetch came back empty.
-      setItems((prev) => (batch.length || !prev ? batch : prev));
+      // Empty only because posts await the safety check → keep the loader up.
+      if (batch.length) setItems(batch);
+      else if (!retryInMs) setItems((prev) => prev ?? []);
+      scheduleRetry(retryInMs);
     } catch {
       fresh = true;
       setItems((prev) => prev ?? []);
@@ -65,23 +86,25 @@ export default function NewsScreen() {
       firstLoading.current = false;
       setRefreshing(false);
     }
-  }, []);
+  }, [scheduleRetry]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore || firstLoading.current || !hasMoreRef.current || items === null) return;
     setLoadingMore(true);
     try {
       const next = pageRef.current + 1;
-      const { items: batch, hasMore } = await fetchNewsPage(next);
-      pageRef.current = next;
+      const { items: all, hasMore, retryInMs } = await fetchNewsPage(next);
+      if (!alive.current) return;
+      if (all.length > items.length) pageRef.current = next;
       hasMoreRef.current = hasMore;
-      append(batch);
+      if (all.length >= items.length) setItems(all);
+      scheduleRetry(retryInMs);
     } catch {
       hasMoreRef.current = false;
     } finally {
       setLoadingMore(false);
     }
-  }, [loadingMore, items, append]);
+  }, [loadingMore, items, scheduleRetry]);
 
   useEffect(() => { loadFirst(true); }, [loadFirst]);
 

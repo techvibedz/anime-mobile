@@ -28,7 +28,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { translateToArabic } from "./translate";
 import { fetchHtml } from "./scraper/direct";
-import { isSafeNews, isSafeArticleText, quotedTitles, shortQuery, judgeTitle, type AlMedia } from "./newsSafety";
+import { isSafeNews, isSafeArticleText, quotedTitles, shortQuery, pickMedia, isUnsafeMedia, normTitle, type AlMedia } from "./newsSafety";
 
 export { isSafeNews, quotedTitles };
 
@@ -47,6 +47,8 @@ export interface NewsItem {
   /** MAL tag chips ("Preview · Fall 2026"), translated to Arabic. */
   tags: string;
   comments: number;
+  /** Position in MAL's newest-first index (page*100 + row) — the feed's sort key. */
+  seq?: number;
 }
 
 /* ── Brand safety ─────────────────────────────────────────────
@@ -79,19 +81,49 @@ function saveVerdicts(): void {
   AsyncStorage.setItem(VERDICT_KEY, JSON.stringify(verdicts)).catch(() => {});
 }
 
+/* Per-WORK verdict cache (normalized title → 0 safe / 1 unsafe). The same
+ * shows appear in headline after headline, so after the first load almost no
+ * post needs an AniList request at all — that is what keeps the feed fast. */
+const TITLE_KEY = "news-title-verdicts-v1";
+const TITLE_MAX = 4000;
+let titleVerdicts: Record<string, 0 | 1> | null = null;
+async function loadTitleVerdicts(): Promise<Record<string, 0 | 1>> {
+  if (titleVerdicts) return titleVerdicts;
+  try { titleVerdicts = JSON.parse((await AsyncStorage.getItem(TITLE_KEY)) || "{}") || {}; }
+  catch { titleVerdicts = {}; }
+  return titleVerdicts!;
+}
+function saveTitleVerdicts(): void {
+  if (!titleVerdicts) return;
+  const keys = Object.keys(titleVerdicts);
+  if (keys.length > TITLE_MAX) {
+    titleVerdicts = Object.fromEntries(keys.slice(keys.length - TITLE_MAX).map((k) => [k, titleVerdicts![k]]));
+  }
+  AsyncStorage.setItem(TITLE_KEY, JSON.stringify(titleVerdicts)).catch(() => {});
+}
+
 const AL_FIELDS = "isAdult genres popularity synonyms title{romaji english native} tags{name rank isAdult}";
+/** AniList asked us to back off (429 Retry-After) until this time. */
+let alCooldownUntil = 0;
+
+/** Ms until AniList may be asked again (0 = now). */
+export function newsCheckCooldownMs(): number {
+  return Math.max(0, alCooldownUntil - Date.now());
+}
 
 async function anilistBatch(queries: string[]): Promise<AlMedia[][] | null> {
+  if (!queries.length) return [];
+  if (Date.now() < alCooldownUntil) return null; // don't burn a request into a 429
   const vars: Record<string, string> = {};
   const decl: string[] = [];
   const body: string[] = [];
   queries.forEach((q, i) => {
     vars[`q${i}`] = q;
     decl.push(`$q${i}:String`);
-    body.push(`r${i}:Page(perPage:8){media(search:$q${i}){${AL_FIELDS}}}`);
+    body.push(`r${i}:Page(perPage:6){media(search:$q${i}){${AL_FIELDS}}}`);
   });
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 9000);
+  const t = setTimeout(() => ctrl.abort(), 7000);
   try {
     const res = await fetch("https://graphql.anilist.co", {
       method: "POST",
@@ -99,6 +131,11 @@ async function anilistBatch(queries: string[]): Promise<AlMedia[][] | null> {
       body: JSON.stringify({ query: `query(${decl.join(",")}){${body.join(" ")}}`, variables: vars }),
       signal: ctrl.signal,
     });
+    if (res.status === 429) {
+      const ra = Number(res.headers.get("retry-after"));
+      alCooldownUntil = Date.now() + (Number.isFinite(ra) && ra > 0 ? Math.min(ra, 90) : 30) * 1000;
+      return null;
+    }
     if (!res.ok) return null;
     const j = await res.json();
     if (!j?.data) return null;
@@ -111,55 +148,61 @@ async function anilistBatch(queries: string[]): Promise<AlMedia[][] | null> {
 }
 
 /**
- * Returns the set of ids judged unsafe, or null when AniList couldn't answer.
- * Each quoted title is searched twice in ONE request: the full title and a
- * shortened, season-stripped form (AniList search misses many long titles).
+ * Judge every not-yet-known work title. One request with the full titles; a
+ * second, smaller one with shortened queries ONLY for titles the first missed.
+ * Returns false when AniList couldn't answer (caller holds the posts back).
  */
-async function anilistAdultCheck(queries: { id: number; q: string }[]): Promise<Set<number> | null> {
-  if (!queries.length) return new Set();
-  const strings: string[] = [];
-  const idx = queries.map((x) => {
-    const full = strings.push(x.q) - 1;
-    const sq = shortQuery(x.q);
-    const short = sq && sq !== x.q ? strings.push(sq) - 1 : -1;
-    return { full, short };
+async function judgeTitles(titles: string[]): Promise<boolean> {
+  const tv = await loadTitleVerdicts();
+  const todo = [...new Set(titles)].filter((q) => tv[normTitle(q)] === undefined);
+  if (!todo.length) return true;
+  const first = await anilistBatch(todo);
+  if (!first) return false;
+  const misses: string[] = [];
+  todo.forEach((q, i) => {
+    const m = pickMedia(q, first[i]);
+    if (m) tv[normTitle(q)] = isUnsafeMedia(m) ? 1 : 0;
+    else misses.push(q);
   });
-  let lists = await anilistBatch(strings);
-  if (!lists) {
-    // One polite retry (429 bursts clear quickly) before giving up.
-    await new Promise((r) => setTimeout(r, 2500));
-    lists = await anilistBatch(strings);
+  if (misses.length) {
+    const shorts = misses.map((q) => shortQuery(q) || q);
+    const second = await anilistBatch(shorts);
+    if (!second) { saveTitleVerdicts(); return false; }
+    misses.forEach((q, i) => {
+      const m = pickMedia(q, [...first[todo.indexOf(q)], ...second[i]]);
+      // Not on AniList at all → the headline keyword guard is the judge.
+      tv[normTitle(q)] = m && isUnsafeMedia(m) ? 1 : 0;
+    });
   }
-  if (!lists) return null;
-  const bad = new Set<number>();
-  queries.forEach((x, i) => {
-    const { full, short } = idx[i];
-    const cand = [lists![full], short >= 0 ? lists![short] : []];
-    if (judgeTitle(x.q, cand)) bad.add(x.id);
-  });
-  return bad;
+  saveTitleVerdicts();
+  return true;
 }
 
 /**
- * Ids of articles that must NOT be shown. `titles` are the ENGLISH headlines
- * (captured before translation mutates the items). Includes unverified posts
- * when AniList is unreachable (held back, not cached).
+ * Split posts into safe / unsafe / held. `english` maps id → ENGLISH headline
+ * (captured before translation mutates the items). Held = AniList unreachable;
+ * held posts are NOT shown and NOT cached — they're retried later.
  */
-async function blockedNewsIds(titles: { id: number; title: string }[]): Promise<Set<number>> {
+async function classify(posts: NewsItem[], english: Map<number, string>): Promise<{ safe: NewsItem[]; held: NewsItem[] }> {
   const v = await loadVerdicts();
-  const held = new Set<number>();
-  const pending = titles.filter((n) => v[n.id] === undefined);
-  if (pending.length) {
-    const noSubject = pending.filter((n) => quotedTitles(n.title).length === 0);
-    for (const n of noSubject) v[n.id] = 0; // keyword guard already passed upstream
-    const withSubject = pending.filter((n) => quotedTitles(n.title).length > 0);
-    const queries = withSubject.flatMap((n) => quotedTitles(n.title).map((q) => ({ id: n.id, q })));
-    const bad = await anilistAdultCheck(queries);
-    if (bad) for (const n of withSubject) v[n.id] = bad.has(n.id) ? 1 : 0;
-    else for (const n of withSubject) held.add(n.id);
-    saveVerdicts();
+  const tv = await loadTitleVerdicts();
+  const unknown = posts.filter((n) => v[n.id] === undefined);
+  const ok = await judgeTitles(unknown.flatMap((n) => quotedTitles(english.get(n.id) || "")));
+  const safe: NewsItem[] = [];
+  const held: NewsItem[] = [];
+  for (const n of posts) {
+    if (v[n.id] === undefined) {
+      const qs = quotedTitles(english.get(n.id) || "");
+      const known = qs.map((q) => tv[normTitle(q)]);
+      if (known.some((x) => x === 1)) v[n.id] = 1;
+      else if (known.every((x) => x === 0)) v[n.id] = 0;
+      else if (!ok) { held.push(n); continue; }
+    }
+    if (v[n.id] === 0) safe.push(n);
+    else registry.delete(n.id);
   }
-  return new Set(titles.filter((n) => v[n.id] !== 0 || held.has(n.id)).map((n) => n.id));
+  saveVerdicts();
+  return { safe, held };
 }
 
 /** Sync: has this post been judged unsafe (detail screen closes itself). */
@@ -273,29 +316,49 @@ function parseNewsIndex(html: string): NewsItem[] {
   return out;
 }
 
-let feed: NewsItem[] = [];        // accumulated, globally newest-first
+let feed: NewsItem[] = [];        // SAFE posts only, sorted by seq (MAL newest-first)
+let held: NewsItem[] = [];        // awaiting an AniList answer — never shown
+const englishTitles = new Map<number, string>();
 let malPage = 0;                  // index pages fetched so far
 let exhausted = false;            // an index page came back empty
 let feedInflight: Promise<void> | null = null;
 
-async function fetchNextIndexPage(): Promise<void> {
-  if (exhausted) return;
+function addToFeed(items: NewsItem[]): void {
+  if (!items.length) return;
+  const have = new Set(feed.map((n) => n.id));
+  for (const n of items) if (!have.has(n.id)) feed.push(n);
+  // MAL's own index order, so a late-verified post lands exactly where it
+  // belongs instead of after older news.
+  feed.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+}
+
+/** Re-check held posts (no-op while AniList asks us to back off). */
+async function retryHeld(): Promise<void> {
+  if (!held.length || newsCheckCooldownMs() > 0) return;
+  const r = await classify(held, englishTitles);
+  held = r.held;
+  addToFeed(r.safe);
+}
+
+async function fetchNextIndexPage(): Promise<boolean> {
+  if (exhausted) return false;
   const p = malPage + 1;
   const html = await fetchHtml(`${MAL}/news${p > 1 ? `?p=${p}` : ""}`, `${MAL}/`).catch(() => null);
-  if (!html) return; // transient failure — state untouched so a retry can succeed
+  if (!html) return false; // transient failure — state untouched so a retry can succeed
   const batch = parseNewsIndex(html);
-  if (!batch.length) { exhausted = true; return; }
+  if (!batch.length) { exhausted = true; return false; }
   malPage = p;
-  const seen = new Set(feed.map((n) => n.id));
+  const seen = new Set([...feed, ...held].map((n) => n.id));
   const fresh = batch.filter((n) => !seen.has(n.id));
-  // Capture the ENGLISH headlines before translateItem rewrites them, then run
-  // the safety check and the translations side by side.
-  const english = fresh.map((n) => ({ id: n.id, title: n.title }));
-  const [bad] = await Promise.all([blockedNewsIds(english), mapLimit(fresh, 8, translateItem)]);
-  for (const n of fresh) {
-    if (bad.has(n.id)) registry.delete(n.id);
-    else feed.push(n);
-  }
+  fresh.forEach((n, i) => {
+    n.seq = p * 100 + i;
+    englishTitles.set(n.id, n.title);
+  });
+  // Safety check and Arabic translation run side by side.
+  const [r] = await Promise.all([classify(fresh, englishTitles), mapLimit(fresh, 8, translateItem)]);
+  held.push(...r.held);
+  addToFeed(r.safe);
+  return true;
 }
 
 // Translate a visible item to Arabic in place + register it for the detail page.
@@ -311,23 +374,39 @@ async function translateItem(n: NewsItem): Promise<void> {
 }
 
 /**
- * One feed page = the next PAGE_SIZE items from the globally newest-first list,
- * translated to Arabic. The screen calls this on mount and on scroll-end.
+ * The feed up to page `page` (inclusive), newest-first, translated to Arabic.
+ * Returns the WHOLE list so far (not just the new page): a post verified late
+ * slots into its proper place, so the screen replaces its list each time.
+ * `retryInMs` > 0 means some posts are still awaiting the safety check —
+ * call again after that delay to merge them in.
  */
-export async function fetchNewsPage(page: number): Promise<{ items: NewsItem[]; hasMore: boolean }> {
+export async function fetchNewsPage(page: number): Promise<{ items: NewsItem[]; hasMore: boolean; retryInMs: number }> {
   const need = (page + 1) * PAGE_SIZE;
-  while (feed.length < need && !exhausted) {
-    const before = feed.length;
-    feedInflight ??= fetchNextIndexPage().finally(() => { feedInflight = null; });
+  await retryHeld();
+  let pages = 0;
+  while (feed.length < need && !exhausted && pages < 4) {
+    feedInflight ??= fetchNextIndexPage().then(() => {}).finally(() => { feedInflight = null; });
+    const before = malPage;
     await feedInflight;
-    if (feed.length === before) break; // fetch failed — don't spin
+    pages++;
+    if (malPage === before) break; // index fetch failed — don't spin
+    // Newer posts are waiting on the safety check: don't fetch older pages
+    // ahead of them — the retry merges them in shortly.
+    if (held.length) break;
   }
-  const slice = feed.slice(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE);
-  await mapLimit(slice, 8, translateItem); // no-op for already-translated items
-  if (page === 0 && slice.length) {
-    AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(slice)).catch(() => {});
+  // Never show a post OLDER than one still awaiting its check — otherwise old
+  // news would sit at the top until the newer post is verified.
+  const firstHeld = held.reduce((m, n) => Math.min(m, n.seq ?? Infinity), Infinity);
+  const items = feed.filter((n) => (n.seq ?? 0) < firstHeld).slice(0, need);
+  await mapLimit(items, 8, translateItem); // no-op for already-translated items
+  if (items.length) {
+    AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(items.slice(0, PAGE_SIZE))).catch(() => {});
   }
-  return { items: slice, hasMore: !exhausted || feed.length > (page + 1) * PAGE_SIZE };
+  return {
+    items,
+    hasMore: !exhausted || feed.length > need,
+    retryInMs: held.length ? Math.max(newsCheckCooldownMs(), 4000) : 0,
+  };
 }
 
 const FEED_CACHE_KEY = "news-feed-first-page-v1";

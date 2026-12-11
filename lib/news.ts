@@ -383,21 +383,23 @@ async function translateItem(n: NewsItem): Promise<void> {
 export async function fetchNewsPage(page: number): Promise<{ items: NewsItem[]; hasMore: boolean; retryInMs: number }> {
   const need = (page + 1) * PAGE_SIZE;
   await retryHeld();
+  // Top of the feed: if the newest posts are only briefly blocked by AniList's
+  // back-off, wait it out once so the first screen isn't missing them.
+  if (page === 0 && held.length && newsCheckCooldownMs() > 0 && newsCheckCooldownMs() <= 3000) {
+    await new Promise((r) => setTimeout(r, newsCheckCooldownMs()));
+    await retryHeld();
+  }
   let pages = 0;
+  // Posts still awaiting their check NEVER block loading — they stay hidden
+  // and slot into their exact place (seq order) once verified.
   while (feed.length < need && !exhausted && pages < 4) {
     feedInflight ??= fetchNextIndexPage().then(() => {}).finally(() => { feedInflight = null; });
     const before = malPage;
     await feedInflight;
     pages++;
     if (malPage === before) break; // index fetch failed — don't spin
-    // Newer posts are waiting on the safety check: don't fetch older pages
-    // ahead of them — the retry merges them in shortly.
-    if (held.length) break;
   }
-  // Never show a post OLDER than one still awaiting its check — otherwise old
-  // news would sit at the top until the newer post is verified.
-  const firstHeld = held.reduce((m, n) => Math.min(m, n.seq ?? Infinity), Infinity);
-  const items = feed.filter((n) => (n.seq ?? 0) < firstHeld).slice(0, need);
+  const items = feed.slice(0, need);
   await mapLimit(items, 8, translateItem); // no-op for already-translated items
   if (items.length) {
     AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(items.slice(0, PAGE_SIZE))).catch(() => {});

@@ -29,6 +29,8 @@ export default function NewsScreen() {
   const pageRef = useRef(0);
   const hasMoreRef = useRef(true);
   const firstLoading = useRef(false); // page 0 in flight (cached page may be showing)
+  const moreQueued = useRef(false);   // user hit the end while page 0 was loading
+  const loadMoreRef = useRef<(attempt?: number) => void>(() => {});
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const alive = useRef(true);
   useEffect(() => () => {
@@ -76,7 +78,7 @@ export default function NewsScreen() {
       hasMoreRef.current = hasMore;
       // Keep the cached page on screen if the network fetch came back empty.
       // Empty only because posts await the safety check → keep the loader up.
-      if (batch.length) setItems(batch);
+      if (batch.length) { countRef.current = batch.length; setItems(batch); }
       else if (!retryInMs) setItems((prev) => prev ?? []);
       scheduleRetry(retryInMs);
     } catch {
@@ -85,26 +87,51 @@ export default function NewsScreen() {
     } finally {
       firstLoading.current = false;
       setRefreshing(false);
+      if (moreQueued.current) { moreQueued.current = false; loadMoreRef.current(0); }
     }
   }, [scheduleRetry]);
 
-  const loadMore = useCallback(async () => {
-    if (loadingMore || firstLoading.current || !hasMoreRef.current || items === null) return;
+  // Refs, not state: onEndReached fires from FlatList with whatever closure it
+  // last saw, so a stale `loadingMore`/`items` must never swallow a scroll.
+  const loadingMoreRef = useRef(false);
+  const countRef = useRef(0);
+  useEffect(() => { countRef.current = items?.length ?? 0; }, [items]);
+  const moreRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (moreRetry.current) clearTimeout(moreRetry.current); }, []);
+
+  const loadMore = useCallback(async (attempt = 0) => {
+    if (firstLoading.current) { moreQueued.current = true; return; }
+    if (loadingMoreRef.current || !hasMoreRef.current) return;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
+    let grew = false;
     try {
       const next = pageRef.current + 1;
       const { items: all, hasMore, retryInMs } = await fetchNewsPage(next);
       if (!alive.current) return;
-      if (all.length > items.length) pageRef.current = next;
       hasMoreRef.current = hasMore;
-      if (all.length >= items.length) setItems(all);
+      if (all.length > countRef.current) {
+        grew = true;
+        pageRef.current = next;
+        countRef.current = all.length;
+        setItems(all);
+      }
       scheduleRetry(retryInMs);
     } catch {
-      hasMoreRef.current = false;
+      // network hiccup — retried below
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
-  }, [loadingMore, items, scheduleRetry]);
+    // FlatList won't fire onEndReached again until the list grows, so a load
+    // that added nothing (network blip) must retry by itself.
+    if (!grew && hasMoreRef.current && alive.current && attempt < 5) {
+      if (moreRetry.current) clearTimeout(moreRetry.current);
+      moreRetry.current = setTimeout(() => loadMore(attempt + 1), 2500 * (attempt + 1));
+    }
+  }, [scheduleRetry]);
+  loadMoreRef.current = loadMore;
+  const onEndReached = useCallback(() => { loadMore(0); }, [loadMore]);
 
   useEffect(() => { loadFirst(true); }, [loadFirst]);
 
@@ -134,7 +161,7 @@ export default function NewsScreen() {
           initialNumToRender={6}
           maxToRenderPerBatch={5}
           windowSize={7}
-          onEndReached={loadMore}
+          onEndReached={onEndReached}
           onEndReachedThreshold={0.6}
           contentContainerStyle={{ paddingHorizontal: S.paddingContent, paddingBottom: insets.bottom + 24 }}
           ListHeaderComponent={<Text style={s.intro}>{t.newsSub}</Text>}

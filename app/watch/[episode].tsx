@@ -65,6 +65,7 @@ import { useAuth } from "../../lib/auth";
 import { useWatchPartySync, createRoom } from "../../lib/watchParty";
 import { C, R, ABSOLUTE_FILL } from "../../lib/theme";
 import { t } from "../../lib/i18n";
+import { LaneWatch } from "../../lib/laneReroll";
 import { subscribeSpeed, groupHosts, groupKey, serverVerdict, serverTier, tierRank, isMeasuring, markPlaybackSlow, speedSampleFor, progressiveNeedKbps, setExpectedDurationSec } from "../../lib/linkSpeed";
 import { useReducedMotion } from "../../lib/motion";
 import {
@@ -1030,6 +1031,31 @@ export default function WatchScreen() {
       setServers((p) => p.map((s, i) => i === idx ? { ...s, status: "failed", videoUrl: null } : s));
     };
 
+    // Slow-route escape (lib/laneReroll): the ISP gives each connection a
+    // random-speed route, and ExoPlayer keeps reading from the one it opened.
+    // On a stall, or a nearly empty buffer refilling slower than real time,
+    // reload the SAME source in place at the current position: the in-flight
+    // connection is dropped and the next one usually draws a fast route.
+    const lane = new LaneWatch();
+    const isNetworkSource = /^https?:\/\//i.test(videoUrl);
+    const rerollLane = async (why: string) => {
+      if (healing || cancelled) return;
+      healing = true;
+      const pos = Math.max(lastPosMs, playbackPositionMsRef.current);
+      void remoteLog("info", "video", "slow connection — reconnecting", { provider: prov, why, mediaHost: safeHost(videoUrl) });
+      try {
+        await player.replaceAsync(videoSource as any);
+        if (cancelled) return;
+        if (pos > 0) { try { player.currentTime = pos / 1000; } catch {} }
+        try { player.play(); } catch {}
+      } catch {}
+      // The reload's refill is like a seek's: not evidence against the link.
+      lastSeekAt = Date.now();
+      loadingSince = 0;
+      countedThisStall = false;
+      healing = false;
+    };
+
     const heal = async () => {
       if (healing || cancelled) return;
       healing = true;
@@ -1128,6 +1154,20 @@ export default function WatchScreen() {
           } else {
             loadingSince = 0;
             countedThisStall = false;
+          }
+          if (isNetworkSource && !waitingForHostRef.current) {
+            let buffered = 0;
+            try { buffered = Number(player.bufferedPosition) || 0; } catch {}
+            const why = lane.tick({
+              now,
+              started: hasStarted,
+              playing: !!(player as any).playing || st === "loading",
+              loadingForMs: hasStarted && st === "loading" && loadingSince ? now - loadingSince : 0,
+              sinceSeekMs: now - lastSeekAt,
+              currentTime: ct,
+              bufferedPosition: buffered,
+            });
+            if (why) { void rerollLane(why); watchdogTimer = setTimeout(watchdogTick, 1000); return; }
           }
           while (rebufferTimes.length && now - rebufferTimes[0] > 90_000) rebufferTimes.shift();
           if (rebufferTimes.length >= 2) {

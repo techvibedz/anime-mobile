@@ -47,11 +47,12 @@ import { DownloadPicker } from "../../components/DownloadPicker";
 import { ShareCard } from "../../components/ShareCard";
 import { PosterCard, INLINE_POSTER_BADGE, GRID_TITLE_BAND } from "../../components/PosterCard";
 import { openContentActions } from "../../components/ContentActionSheet";
+import { ZoomableImage } from "../../components/ZoomableImage";
 import { useContentState, revealAnime } from "../../lib/contentFilter";
 import { CardLayoutControl } from "../../components/CardLayoutControl";
 import { useCardLayout } from "../../lib/cardLayout";
 import { C, R, S, TAr, ELEVATION_CARD, ELEVATION_NAV, ABSOLUTE_FILL } from "../../lib/theme";
-import { posterUrl } from "../../lib/img";
+import { posterUrl, originalImageUrl } from "../../lib/img";
 import { t } from "../../lib/i18n";
 import { Rise } from "../../components/Rise";
 import { useReducedMotion } from "../../lib/motion";
@@ -487,6 +488,11 @@ export default function AnimeDetailScreen() {
   // Content filter: hidden / Safe-mode-flagged art stays blurred until tapped.
   const contentState = useContentState(data?.title);
   const artCovered = contentState !== "ok";
+  // Detail poster loads the ORIGINAL file (full quality, also in the zoom
+  // viewer); if the original fails, fall back to the sized Photon copy.
+  const [origFailed, setOrigFailed] = useState(false);
+  useEffect(() => setOrigFailed(false), [data?.poster]);
+  const heroPosterUri = origFailed ? posterUrl(data?.poster, POSTER_W) : originalImageUrl(data?.poster) ?? posterUrl(data?.poster, POSTER_W);
 
   if (loading) return <DetailSkeleton poster={pendingEntry?.image} />;
 
@@ -566,8 +572,10 @@ export default function AnimeDetailScreen() {
                 accessibilityLabel={t.viewPoster}
               >
                 <Image
-                  source={{ uri: posterUrl(data.poster, POSTER_W) }}
+                  source={{ uri: heroPosterUri }}
                   style={ss.heroPoster}
+                  priority="high"
+                  onError={() => { if (!origFailed) setOrigFailed(true); }}
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   transition={200}
@@ -789,12 +797,11 @@ export default function AnimeDetailScreen() {
         >
           <View style={ss.posterViewer}>
             <ActivityIndicator style={ss.posterViewerLoader} size="large" color={C.accent} />
-            <Image
-              source={{ uri: posterUrl(data.poster, SW, 1200) }}
+            {/* Pinch / drag / double-tap to zoom into the original-quality art. */}
+            <ZoomableImage
+              uri={origFailed ? posterUrl(data.poster, SW, 1200) : originalImageUrl(data.poster)}
+              onError={() => { if (!origFailed) setOrigFailed(true); }}
               style={ss.posterViewerImage}
-              contentFit="contain"
-              cachePolicy="memory-disk"
-              transition={250}
             />
             <LinearGradient
               colors={["rgba(0,0,0,0.78)", "rgba(0,0,0,0.22)", "transparent"]}

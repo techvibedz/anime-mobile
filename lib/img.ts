@@ -66,3 +66,19 @@ export function posterUrl(src?: string | null, width?: number, maxPx = 800): str
   posterUrlCache.set(key, out);
   return out;
 }
+
+/**
+ * Full-quality original of a poster URL — for the anime DETAIL page only (hero
+ * poster + zoom viewer), where the sized Photon copy (≤300px, q75) looked soft.
+ * Unwraps a Photon (i0.wp.com) URL back to its origin, drops resize query hints
+ * and the WordPress "-WxH" rendition suffix. Callers fall back to posterUrl()
+ * if the original fails to load.
+ */
+export function originalImageUrl(src?: string | null): string | undefined {
+  if (!src) return undefined;
+  let s = src.trim();
+  const photon = s.match(/^https?:\/\/i[0-3]\.wp\.com\/([^?#]+)/i);
+  if (photon) s = `https://${photon[1]}`;
+  s = s.replace(/\?(?:resize|w|h|fit|quality|strip|ssl)=[^#]*$/i, "");
+  return s.replace(/-\d{2,4}x\d{2,4}(\.(?:jpe?g|png|webp|gif))$/i, "$1");
+}

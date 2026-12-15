@@ -57,6 +57,7 @@ import { C, S, R } from "../lib/theme";
 import { t } from "../lib/i18n";
 import { Aurora, ScreenHeader, SectionLabel } from "../components/ScreenChrome";
 import { RewardedAdPreview } from "../components/RewardedAdPreview";
+import { useSafeMode, setSafeMode, usePersonalHidden, unhideAnimeForMe } from "../lib/contentFilter";
 
 const HISTORY_KEY = "watch_history";
 
@@ -416,6 +417,11 @@ export default function SettingsScreen() {
           )}
         </View>
 
+        {/* Content filter */}
+        <View style={s.sectionGap} />
+        <SectionLabel>المحتوى</SectionLabel>
+        <ContentSection />
+
         {/* Data */}
         <View style={s.sectionGap} />
         <SectionLabel>{t.settingsData}</SectionLabel>
@@ -618,6 +624,51 @@ function ActionRow({
       </View>
       <RowIcon icon={icon} tint={tint} danger={danger} />
     </Pressable>
+  );
+}
+
+function ContentSection() {
+  const safe = useSafeMode();
+  const hidden = usePersonalHidden();
+  return (
+    <View style={s.group}>
+      <ToggleRow
+        icon="shield-half-outline"
+        tint={C.mint}
+        title="الوضع الآمن"
+        desc="تمويه صور الأنمي المصنّفة +18 أو التي تحتوي على مشاهد غير لائقة"
+        value={safe}
+        onChange={setSafeMode}
+      />
+      <Divider />
+      <View style={s.row}>
+        <View style={s.rowText}>
+          <Text style={s.rowTitle}>الأنمي المخفي ({hidden.length})</Text>
+          <Text style={s.rowDesc}>
+            {hidden.length ? "اضغط على أنمي لإظهاره من جديد" : "اضغط مطولاً على أي ملصق ثم اختر «إخفاء هذا الأنمي»"}
+          </Text>
+        </View>
+        <RowIcon icon="eye-off-outline" tint={C.gold} />
+      </View>
+      {hidden.map((h) => (
+        <View key={h.key}>
+          <Divider />
+          <ActionRow
+            icon="eye-outline"
+            tint={C.textMuted}
+            title={h.title}
+            desc="مخفي من حسابك"
+            right={<Text style={[s.rowDesc, { color: C.accent }]}>إظهار</Text>}
+            onPress={() =>
+              Alert.alert("إظهار الأنمي؟", h.title, [
+                { text: "إلغاء", style: "cancel" },
+                { text: "إظهار", onPress: () => void unhideAnimeForMe(h.key) },
+              ])
+            }
+          />
+        </View>
+      ))}
+    </View>
   );
 }
 

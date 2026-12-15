@@ -46,6 +46,8 @@ import { LiquidGlass } from "../../components/LiquidGlass";
 import { DownloadPicker } from "../../components/DownloadPicker";
 import { ShareCard } from "../../components/ShareCard";
 import { PosterCard, INLINE_POSTER_BADGE, GRID_TITLE_BAND } from "../../components/PosterCard";
+import { openContentActions } from "../../components/ContentActionSheet";
+import { useContentState, revealAnime } from "../../lib/contentFilter";
 import { CardLayoutControl } from "../../components/CardLayoutControl";
 import { useCardLayout } from "../../lib/cardLayout";
 import { C, R, S, TAr, ELEVATION_CARD, ELEVATION_NAV, ABSOLUTE_FILL } from "../../lib/theme";
@@ -482,6 +484,10 @@ export default function AnimeDetailScreen() {
     router.push(`/watch/${encodeURIComponent(href)}`);
   }, [play, data]);
 
+  // Content filter: hidden / Safe-mode-flagged art stays blurred until tapped.
+  const contentState = useContentState(data?.title);
+  const artCovered = contentState !== "ok";
+
   if (loading) return <DetailSkeleton poster={pendingEntry?.image} />;
 
   if (error || !data) {
@@ -535,7 +541,7 @@ export default function AnimeDetailScreen() {
               style={ABSOLUTE_FILL}
               contentFit="cover"
               cachePolicy="memory-disk"
-              blurRadius={14}
+              blurRadius={artCovered ? 60 : 14}
               transition={200}
             />
           ) : null}
@@ -551,7 +557,11 @@ export default function AnimeDetailScreen() {
           <View style={ss.heroCenter}>
             {data.poster ? (
               <Pressable
-                onPress={() => setPosterOpen(true)}
+                onPress={() => {
+                  if (contentState === "adult") revealAnime(data.title);
+                  else if (contentState === "hidden") openContentActions({ title: data.title, image: data.poster, href: animeHref });
+                  else setPosterOpen(true);
+                }}
                 style={({ pressed }) => [ss.heroPosterPressable, pressed && { opacity: 0.86 }]}
                 accessibilityRole="imagebutton"
                 accessibilityLabel={t.viewPoster}
@@ -562,7 +572,16 @@ export default function AnimeDetailScreen() {
                   contentFit="cover"
                   cachePolicy="memory-disk"
                   transition={200}
+                  blurRadius={artCovered ? 45 : undefined}
                 />
+                {artCovered ? (
+                  <View style={ss.heroCover} pointerEvents="none">
+                    <Ionicons name={contentState === "hidden" ? "eye-off" : "alert-circle"} size={28} color={C.white} />
+                    <Text style={ss.heroCoverText}>
+                      {contentState === "hidden" ? "مخفي — اضغط للخيارات" : "+18 محتوى حساس\nاضغط للعرض"}
+                    </Text>
+                  </View>
+                ) : null}
                 <View style={ss.posterExpandBadge} pointerEvents="none">
                   <Ionicons name="expand-outline" size={13} color={C.white} />
                 </View>
@@ -705,7 +724,15 @@ export default function AnimeDetailScreen() {
 
       {/* ── Floating top bar — back + menu ──── */}
       <View style={[ss.topBar, { top: insets.top + 8 }]}>
-        <GlassCircleBtn icon="menu" onPress={openSidebar} />
+        <View style={ss.topBarGroup}>
+          <GlassCircleBtn icon="menu" onPress={openSidebar} />
+          <View style={{ width: 10 }} />
+          <GlassCircleBtn
+            icon="ellipsis-horizontal"
+            label="إخفاء أو إبلاغ"
+            onPress={() => openContentActions({ title: data.title, image: data.poster, href: animeHref })}
+          />
+        </View>
         <GlassCircleBtn icon="chevron-forward" onPress={() => router.back()} />
       </View>
 
@@ -881,9 +908,9 @@ function ListPickerSheet({ title, onPick, onClose }: { title: string; onPick: (l
   );
 }
 
-function GlassCircleBtn({ icon, color = C.text, onPress }: { icon: string; color?: string; onPress?: () => void }) {
+function GlassCircleBtn({ icon, color = C.text, onPress, label }: { icon: string; color?: string; onPress?: () => void; label?: string }) {
   return (
-    <Pressable onPress={onPress} hitSlop={6} accessibilityRole="button" accessibilityLabel={icon === "menu" ? t.menu : t.back}>
+    <Pressable onPress={onPress} hitSlop={6} accessibilityRole="button" accessibilityLabel={label ?? (icon === "menu" ? t.menu : t.back)}>
       <LiquidGlass preset="compactControl" radius={23} interactive style={ss.glassCircle}>
         <Ionicons name={icon as any} size={20} color={color} />
       </LiquidGlass>
@@ -1354,6 +1381,7 @@ const EpisodeGridCard = memo(function EpisodeGridCard({
   /** Filler/canon classification (undefined = canon / unknown). */
   kind?: EpKind;
 }) {
+  const artBlur = useContentState(animeTitle) !== "ok" ? 45 : undefined;
   const dlDone = dl?.status === "completed";
   const dlBusy = dl?.status === "downloading" || dl?.status === "resolving";
   const dlPct = Math.round((dl?.progress ?? 0) * 100);
@@ -1404,9 +1432,9 @@ const EpisodeGridCard = memo(function EpisodeGridCard({
     >
       <View style={[ss.epCardThumb, watched && ss.epCardThumbWatched]}>
         {ep.screenshot ? (
-          <Image source={{ uri: posterUrl(ep.screenshot, width) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={ep.screenshot} transition={120} />
+          <Image source={{ uri: posterUrl(ep.screenshot, width) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={ep.screenshot} transition={120} blurRadius={artBlur} />
         ) : poster ? (
-          <Image source={{ uri: posterUrl(poster, width) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={poster} transition={120} />
+          <Image source={{ uri: posterUrl(poster, width) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={poster} transition={120} blurRadius={artBlur} />
         ) : null}
         {watched && <View style={ss.watchedDim} />}
         <LinearGradient
@@ -1999,6 +2027,17 @@ const ss = StyleSheet.create({
   topBar: {
     position: "absolute", left: PAD, right: PAD,
     flexDirection: "row", justifyContent: "space-between",
+  },
+  topBarGroup: { flexDirection: "row", alignItems: "center" },
+  heroCover: {
+    ...ABSOLUTE_FILL,
+    alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(10,10,14,0.5)",
+    borderRadius: R.lg,
+  },
+  heroCoverText: {
+    color: C.white, fontSize: 12, marginTop: 6, textAlign: "center",
+    fontFamily: "Cairo_700Bold", lineHeight: 18,
   },
   glassCircle: {
     width: 46, height: 46,

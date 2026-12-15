@@ -24,6 +24,8 @@ import { C, R, TAr, ABSOLUTE_FILL } from "../lib/theme";
 import { posterUrl } from "../lib/img";
 import { t } from "../lib/i18n";
 import type { CardLayout } from "../lib/cardLayout";
+import { useContentState } from "../lib/contentFilter";
+import { openContentActions } from "./ContentActionSheet";
 
 export const INLINE_POSTER_BADGE = { position: "relative" as const, top: 0, right: 0, bottom: 0, left: 0 };
 
@@ -97,6 +99,15 @@ export const PosterCard = memo(function PosterCard({
   const plateWidth = row ? 84 : width;
   const sized = posterUrl(image, plateWidth);
   const uri = failedUri === sized ? image ?? undefined : sized;
+  // Content filter: personally/admin-hidden or Safe-mode-flagged art is
+  // blurred behind a label. Long-press (when the screen doesn't use it for
+  // something else) opens the hide / report sheet.
+  const cstate = useContentState(title);
+  const covered = cstate !== "ok";
+  const openActions = () => openContentActions({ title, image, href: recyclingKey });
+  const handleLongPress = onLongPress ?? openActions;
+  // A hidden card opens the sheet (to unhide) instead of the anime.
+  const handlePress = cstate === "hidden" ? openActions : onPress;
   // List layout keeps a readable inline caption; grid layouts carry the title
   // ON the poster, so a grid cell is exactly one artwork and no caption can
   // ever add space between rows.
@@ -124,8 +135,8 @@ export const PosterCard = memo(function PosterCard({
     <Pressable
       disabled={disabled}
       onPressIn={onPressIn}
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={handlePress}
+      onLongPress={handleLongPress}
       delayLongPress={300}
       accessibilityRole="button"
       accessibilityLabel={title}
@@ -147,6 +158,7 @@ export const PosterCard = memo(function PosterCard({
             cachePolicy="memory-disk"
             recyclingKey={recyclingKey}
             transition={200}
+            blurRadius={covered ? 45 : undefined}
             onError={() => { if (sized && sized !== image) setFailedUri(sized); }}
           />
         ) : (
@@ -189,6 +201,13 @@ export const PosterCard = memo(function PosterCard({
         {centerOverlay ? <View style={s.center}>{centerOverlay}</View> : null}
         {!row ? footer : null}
         {!row ? gridTitle : null}
+
+        {covered && (
+          <View style={s.coverOverlay} pointerEvents="none">
+            <Ionicons name={cstate === "hidden" ? "eye-off" : "alert-circle"} size={row ? 18 : 24} color="#fff" />
+            {!row ? <Text style={s.coverText}>{cstate === "hidden" ? "مخفي" : "+18 محتوى حساس"}</Text> : null}
+          </View>
+        )}
 
         {loading && (
           <View style={s.loadingOverlay} pointerEvents="none">
@@ -333,6 +352,18 @@ const s = StyleSheet.create({
     width: 36, height: 36, borderRadius: R.circle,
     backgroundColor: C.ember,
     alignItems: "center", justifyContent: "center",
+  },
+
+  coverOverlay: {
+    ...ABSOLUTE_FILL,
+    alignItems: "center", justifyContent: "center",
+    backgroundColor: "rgba(10,10,14,0.55)",
+    paddingBottom: GRID_TITLE_BAND / 2,
+    zIndex: 1,
+  },
+  coverText: {
+    color: "#fff", fontSize: 11, marginTop: 4, textAlign: "center",
+    fontFamily: "Cairo_700Bold", paddingHorizontal: 6,
   },
 
   loadingOverlay: {

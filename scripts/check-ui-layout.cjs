@@ -109,7 +109,7 @@ reduced=false;drawerOpen=true;PantoufaWordmark();assert.equal(focus(),undefined)
 // Only render the layout components. Their unused screen services stay inert.
 function loadLayout(file, name) {
   const deps = Object.fromEntries([...compile(file).matchAll(/require\("([^"\n]+)"\)/g)].filter(m => !m[1].startsWith("@babel/runtime/" )).map(m => [m[1], {}]));
-  return load(file, {...deps, ...imports, '../../lib/theme':theme, '../../lib/i18n':{t}, '../../lib/motion':imports['../lib/motion']}, '\nexports.layout = '+name+';').layout;
+  return load(file, {...deps, ...imports, '../../lib/theme':theme, '../../lib/i18n':{t}, '../../lib/motion':imports['../lib/motion'], '../../lib/contentFilter':{useContentState:()=>'ok',revealAnime(){}}}, '\nexports.layout = '+name+';').layout;
 }
 const Hero=loadLayout('app/(tabs)/index.tsx','HeroCarousel');
 const Episode=loadLayout('app/anime/[id].tsx','EpisodeGridCard');

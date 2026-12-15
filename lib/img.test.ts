@@ -5,7 +5,7 @@
 // widths snap to buckets, everything else passes through byte-for-byte.
 
 import assert from "node:assert";
-import { buildPhotonUrl } from "./img";
+import { buildPhotonUrl, originalImageUrl } from "./img";
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -52,3 +52,11 @@ test("garbage input returns as-is, never throws", () => {
 });
 
 console.log(`\n${passed} passed`);
+
+// Detail page: full-quality original.
+assert.equal(originalImageUrl("https://images.witanime.site/posters/a.jpg"), "https://images.witanime.site/posters/a.jpg");
+assert.equal(originalImageUrl("https://witanime.you/wp-content/uploads/x-323x470.jpg"), "https://witanime.you/wp-content/uploads/x.jpg");
+assert.equal(originalImageUrl("https://i0.wp.com/witanime.you/wp-content/uploads/x.jpg?w=320&quality=75&strip=all&ssl=1"), "https://witanime.you/wp-content/uploads/x.jpg");
+assert.equal(originalImageUrl("https://h/x.jpg?resize=300,450"), "https://h/x.jpg");
+assert.equal(originalImageUrl(null), undefined);
+console.log("originalImageUrl: ok");

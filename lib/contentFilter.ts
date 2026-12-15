@@ -3,7 +3,7 @@
 //  1. Personal hide  — the user hides an anime for THEIR account only
 //     (AsyncStorage + Supabase user_hidden_anime, RLS own rows). Synced on
 //     sign-in so it follows the account across devices.
-//  2. Safe mode      — on by default. Posters of works AniList judges unsafe
+//  2. Safe mode      — OFF by default (opt-in in Settings). Posters of works AniList judges unsafe
 //     (adult flag, Hentai/Ecchi, nudity tags — the same strict rules as the
 //     News filter, lib/newsSafety isUnsafeMedia) are blurred. Verdicts are
 //     looked up in batches of 10 titles per AniList request and cached on
@@ -35,7 +35,7 @@ const GLOBAL_KEY = "@content_hidden_global_v1";
 const VERDICT_KEY = "@content_adult_verdicts_v1";
 const VERDICT_MAX = 6000;
 
-let safeMode = true;
+let safeMode = false;
 let personal = new Map<string, HiddenAnime>();
 let globalHidden = new Set<string>();
 let verdicts: Record<string, 0 | 1> = {};
@@ -60,7 +60,7 @@ export function initContentFilter(): Promise<void> {
   booted ??= (async () => {
     try {
       const [s, p, g, v] = await AsyncStorage.multiGet([SAFE_KEY, PERSONAL_KEY, GLOBAL_KEY, VERDICT_KEY]);
-      safeMode = s[1] === null ? true : s[1] === "1";
+      safeMode = s[1] === "1"; // never toggled → off
       const list: HiddenAnime[] = JSON.parse(p[1] || "[]");
       personal = new Map(list.map((h) => [h.key, h]));
       globalHidden = new Set<string>(JSON.parse(g[1] || "[]"));

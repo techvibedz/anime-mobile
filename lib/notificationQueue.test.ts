@@ -40,7 +40,7 @@ assert.equal(episodeFp(""), "");
 const body = (src: string, name: string) => {
   const i = src.indexOf(`function ${name}(`);
   assert.ok(i >= 0, `${name} missing`);
-  const lines = src.slice(i).split("\n");
+  const lines = src.slice(i).split(/\r?\n/);
   const end = lines.findIndex((l) => l === "}");
   return lines.slice(1, end).map((l) => l.replace(/\s*\/\/.*$/, "").trim()).filter(Boolean).join("\n");
 };

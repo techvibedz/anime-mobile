@@ -103,27 +103,61 @@ function norm(s: string): string {
     .trim();
 }
 
-// Stabilize a per-anime key across witanime's rotating TLD (.life/.you/...).
-// The app builds anime_key from the FULL anime URL, so the SAME episode reported
-// by a client resolving a different TLD becomes a DIFFERENT key — which used to
-// defeat BOTH dedup layers (episode_queue PK + notified_episodes) and re-push
-// episodes users had already seen. We collapse the host to its second-level
-// label (drop the TLD) + path, e.g. witanime/anime/one-piece, so .life and .you
-// map to one identity. Different sources keep distinct labels (witanime vs
-// anime4up), so cross-source slugs can't collide. Non-URL keys (title fallback)
-// pass through lower/trimmed. MUST stay byte-identical to normAnimeKey() in
-// lib/notifications.ts AND to the SQL used to migrate notified_episodes.
+// Stabilize a per-anime key across sources AND TLDs. The same anime is served
+// by witanime / anime4up / anime3rb at the same path slug under different hosts,
+// and witanime rotates TLDs (.life/.you/...). Identity = the URL PATH alone, so
+// `witanime.you/anime/one-piece` and `w1.anime4up.rest/anime/one-piece` are ONE
+// identity. It used to keep the source label + path, which made the SAME episode
+// reported under another source re-push to users who had already been notified.
+// Non-URL keys (title fallback) pass through lower/trimmed. MUST stay
+// byte-identical to normEpisodeAnimeKey() in lib/notificationQueue.ts AND match
+// the regexp_replace used to migrate notified_episodes in supabase/notifications.sql.
 function normAnimeKey(k: string): string {
   if (!k) return "";
   try {
-    const u = new URL(k);
-    const host = u.hostname.replace(/^www\./, "");
-    const labels = host.split(".");
-    const sld = labels.length >= 2 ? labels[labels.length - 2] : host;
-    return (sld + u.pathname).replace(/\/+$/, "").toLowerCase();
+    const p = new URL(k).pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+    return p || k.trim().toLowerCase();
   } catch {
-    return k.trim().toLowerCase();
+    // Non-URL input: title fallbacks pass through, and keys written by older
+    // app builds ("witanime/anime/x") are healed to the path-only form so they
+    // dedup against the rows the migration rewrote.
+    return k.trim().toLowerCase().replace(/^(?:witanime|anime4up|anime3rb)\//, "");
   }
+}
+
+// Path-only keys still re-pushed: anime4up moved to animee4up.com + random
+// *.shop mirrors (q9k3a2g/anime/x), anime3rb uses /titles/x, and sources spell
+// slugs differently (hotel-inhumans-season-2 vs -2nd-season, detective-conan vs
+// meitantei-conan). So the dedup identity is now a slug FINGERPRINT that
+// collapses all of those. MUST stay identical to episodeFp() in
+// lib/notificationQueue.ts and public.episode_fp() in supabase/notifications.sql
+// (which backfilled fp: rows for recent history so the switch doesn't re-push).
+const FP_ALIASES: Record<string, string> = {
+  detectiveconan: "meitanteiconan",
+};
+
+function episodeFp(key: string): string {
+  let s = (key || "").trim().toLowerCase();
+  if (!s) return "";
+  s = s.replace(/^[a-z]+:\/\/[^/]+/, "");
+  s = s.replace(/[?#].*$/, "");
+  s = s.replace(/\/+$/, "");
+  s = s.replace(/^.*\//, "");
+  s = s.replace(/%[0-9a-f]{2}/g, "");
+  s = "-" + s.replace(/[^a-z0-9]+/g, "-") + "-";
+  s = s.replace(/-([0-9]+)(?:st|nd|rd|th)(?=-)/g, "-$1");
+  s = s.replace(/-season([0-9]+)(?=-)/g, "-$1");
+  s = s.replace(/-(?:season|part|cour|the|animation|tv)(?=-)/g, "");
+  s = s.replace(/-/g, "");
+  s = s.replace(/ou/g, "o");
+  s = s.replace(/([aeiou])\1+/g, "$1");
+  s = FP_ALIASES[s] ?? s;
+  return s ? "fp:" + s : "";
+}
+
+// The per-anime dedup identity for a queue row (what notified_episodes stores).
+function identityKey(q: QueueRow): string {
+  return episodeFp(q.anime_href) || episodeFp(q.anime_key) || normAnimeKey(q.anime_key);
 }
 
 /* ── Expo push ─────────────────────────────────────────────────── */
@@ -250,7 +284,9 @@ Deno.serve(async (req) => {
   const sanitized = pendingRows.filter(isPlausibleRow).map(sanitizeRow);
   const queueByKey = new Map<string, QueueRow>();
   for (const q of sanitized) {
-    const ek = `${normAnimeKey(q.anime_key)}#${q.episode_number}`;
+    // Fingerprint, not the raw key: the same episode reported by witanime AND an
+    // anime4up mirror in one batch must collapse to a single notification.
+    const ek = `${identityKey(q)}#${q.episode_number}`;
     if (!queueByKey.has(ek)) queueByKey.set(ek, q);
   }
   const queue = [...queueByKey.values()];
@@ -277,7 +313,18 @@ Deno.serve(async (req) => {
   // (bumping updated_at) on every sign-in, so this is "when this user's current
   // device last started listening". We never push an episode that predates it.
   const tokenRegByUser = new Map<string, number>();
+  // A device token can sit under SEVERAL accounts (signed into account A, then B
+  // on the same phone without A's row being deleted). Each account then claimed
+  // the episode separately → the phone got the same push twice. A device has one
+  // signed-in account: keep only the most recently (re)registered owner per token.
+  const latestOwner = new Map<string, TokenRow>();
   for (const r of (tokenRows ?? []) as TokenRow[]) {
+    const prev = latestOwner.get(r.token);
+    const t = r.updated_at ? Date.parse(r.updated_at) : 0;
+    const pt = prev?.updated_at ? Date.parse(prev.updated_at) : 0;
+    if (!prev || t > pt) latestOwner.set(r.token, r);
+  }
+  for (const r of latestOwner.values()) {
     if (r.enabled === false) continue; // master switch off → skip this device
     const map = r.notification_scope === "mylist" ? mylistTokensByUser : allTokensByUser;
     const arr = map.get(r.user_id) ?? [];
@@ -299,6 +346,8 @@ Deno.serve(async (req) => {
       // Store the TLD-normalized key so a favorite saved under one witanime TLD
       // still matches a queue row reported under another (mirrors the dedup key).
       hrefs.add(normAnimeKey(f.href));
+      const fp = episodeFp(f.href);
+      if (fp) hrefs.add(fp); // cross-source match (anime4up row vs witanime favorite)
       let titles = favTitlesByUser.get(f.user_id);
       if (!titles) { titles = new Set(); favTitlesByUser.set(f.user_id, titles); }
       const nt = norm(f.title);
@@ -331,7 +380,7 @@ Deno.serve(async (req) => {
     for (const userId of relevantUserIds) {
       for (const q of queue) {
         if (predatesToken(userId, q)) {
-          seedRows.push({ user_id: userId, anime_key: normAnimeKey(q.anime_key), episode_number: q.episode_number });
+          seedRows.push({ user_id: userId, anime_key: identityKey(q), episode_number: q.episode_number });
         }
       }
     }
@@ -352,7 +401,8 @@ Deno.serve(async (req) => {
 
   for (const q of queue) {
     const normTitle = norm(q.anime_title);
-    const nKey = normAnimeKey(q.anime_key); // TLD-stable dedup identity
+    const nKey = normAnimeKey(q.anime_key); // legacy key (favorites matching)
+    const idKey = identityKey(q); // cross-source dedup identity (notified_episodes)
 
     // Who this episode goes to: all "all" users, plus "mylist" users whose
     // favorites match. Favorite hrefs are stored TLD-normalized, so compare
@@ -369,6 +419,7 @@ Deno.serve(async (req) => {
       const titles = favTitlesByUser.get(userId);
       const matches =
         (nKey && hrefs?.has(nKey)) ||
+        (idKey && hrefs?.has(idKey)) ||
         (q.anime_href && hrefs?.has(normAnimeKey(q.anime_href))) ||
         (normTitle && titles?.has(normTitle));
       if (!matches) continue;
@@ -387,7 +438,7 @@ Deno.serve(async (req) => {
       .upsert(
         [...eligible.keys()].map((userId) => ({
           user_id: userId,
-          anime_key: nKey,
+          anime_key: idKey,
           episode_number: q.episode_number,
         })),
         { onConflict: "user_id,anime_key,episode_number", ignoreDuplicates: true },

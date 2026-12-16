@@ -26,13 +26,15 @@ import { getFavorites, toAnimeUrl, type FavoriteAnime } from "./favorites";
 import { normAnimeKey } from "./history";
 import { getNotificationScope, type NotificationScope } from "./settings";
 import { supabase, isSupabaseConfigured } from "./supabase";
-import { shouldRunEpisodeNotifier } from "./notificationQueue";
+import { episodeFp, shouldRunEpisodeNotifier } from "./notificationQueue";
 
 const LIST_KEY = "@notifications_v1";
 // v3: dedup keys switched to the TLD-normalized anime key (see normAnimeKey).
 // Bumping the storage key discards the old full-URL keys so the new format
 // re-seeds silently on first run instead of flooding the in-app center.
-const SEEN_KEYS_KEY = "@notif_seen_keys_v3"; // { scope, keys: string[] } — dedup of notified episodes
+// v4: keys switched to the cross-source fingerprint (episodeFp) so the same
+// episode seen via witanime, an anime4up mirror or anime3rb is ONE notification.
+const SEEN_KEYS_KEY = "@notif_seen_keys_v4"; // { scope, keys: string[] } — dedup of notified episodes
 const QUEUE_SEEN_KEY = "@queue_seen_v2"; // scope-independent keys already reported to the server
 const MAX_STORED = 60;
 const MAX_SEEN_KEYS = 1000; // cap the dedup set (recent feed ages old keys out anyway)
@@ -179,6 +181,11 @@ function animeKeyFor(ep: RawEpisode): string {
   return normAnimeKey(url || norm(ep.animeTitle) || ep.href);
 }
 
+/** Cross-source identity for the in-app center (mirrors the server dedup key). */
+function identityKeyFor(ep: RawEpisode): string {
+  return episodeFp(animeUrlFor(ep)) || episodeFp(ep.animeHref || "") || animeKeyFor(ep);
+}
+
 /** Resolve the /anime/ URL for an episode (best effort). */
 function animeUrlFor(ep: RawEpisode): string {
   return ep.animeHref?.includes("/anime/")
@@ -265,7 +272,7 @@ export async function syncEpisodeNotifications(opts?: { force?: boolean }): Prom
         image = ep.image || fav.image || "";
       }
 
-      const key = `${animeKeyFor(ep)}#${epNum}`;
+      const key = `${identityKeyFor(ep)}#${epNum}`;
       if (candidates.has(key)) continue;
       candidates.set(key, {
         id: key,

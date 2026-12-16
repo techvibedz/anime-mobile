@@ -115,3 +115,43 @@ create table if not exists public.notified_episodes (
 alter table public.notified_episodes enable row level security;
 create policy "notified_select_own" on public.notified_episodes
   for select using (auth.uid() = user_id);
+
+-- ── Cross-source dedup fingerprint (2026-12-16) ────────────────────────
+-- Same episode was re-pushed when reported by another source/mirror:
+-- witanime `anime/x`, anime4up `animee4up/anime/x` + random *.shop mirrors
+-- (`q9k3a2g/anime/x`), anime3rb `titles/x`, and differently-spelled slugs
+-- (`-season-2` vs `-2nd-season`, `-2nd-cour` vs `-part-2`, `ku` vs `kuu`).
+-- episode-notifier now stores notified_episodes.anime_key = episode_fp(href).
+-- MUST stay identical to episodeFp() in lib/notificationQueue.ts and
+-- supabase/functions/episode-notifier/index.ts.
+create or replace function public.episode_fp(k text) returns text
+language plpgsql immutable set search_path = public as $$
+declare s text := lower(btrim(coalesce(k, '')));
+begin
+  if s = '' then return ''; end if;
+  s := regexp_replace(s, '^[a-z]+://[^/]+', '');
+  s := regexp_replace(s, '[?#].*$', '');
+  s := regexp_replace(s, '/+$', '');
+  s := regexp_replace(s, '^.*/', '');
+  s := regexp_replace(s, '%[0-9a-f]{2}', '', 'g');
+  s := '-' || regexp_replace(s, '[^a-z0-9]+', '-', 'g') || '-';
+  s := regexp_replace(s, '-([0-9]+)(?:st|nd|rd|th)(?=-)', '-\1', 'g');
+  s := regexp_replace(s, '-season([0-9]+)(?=-)', '-\1', 'g');
+  s := regexp_replace(s, '-(?:season|part|cour|the|animation|tv)(?=-)', '', 'g');
+  s := replace(s, '-', '');
+  s := replace(s, 'ou', 'o');
+  s := regexp_replace(s, '([aeiou])\1+', '\1', 'g');
+  if s = 'detectiveconan' then s := 'meitanteiconan'; end if;
+  return case when s = '' then '' else 'fp:' || s end;
+end $$;
+
+-- One-time backfill: record recent history under the fingerprint key too, so
+-- switching the dedup key doesn't re-push episodes users already received.
+insert into public.notified_episodes (user_id, anime_key, episode_number, created_at)
+select user_id, public.episode_fp(anime_key), episode_number, min(created_at)
+from public.notified_episodes
+where created_at > now() - interval '30 days'
+  and anime_key not like 'fp:%'
+  and public.episode_fp(anime_key) <> ''
+group by 1, 2, 3
+on conflict do nothing;

@@ -1,4 +1,4 @@
-export function createRequestCache<T>(ttlMs: number, now: () => number = Date.now) {
+export function createRequestCache<T>(ttlMs: number, now: () => number = Date.now, capacity = 128) {
   const values = new Map<string, { value: T; ts: number }>();
   const inFlight = new Map<string, Promise<T>>();
 
@@ -12,7 +12,11 @@ export function createRequestCache<T>(ttlMs: number, now: () => number = Date.no
       if (pending && !options.force) return pending;
 
       const cached = values.get(key);
-      if (!options.force && cached && now() - cached.ts < ttlMs) return Promise.resolve(cached.value);
+      if (!options.force && cached && now() - cached.ts < ttlMs) {
+        values.delete(key);
+        values.set(key, cached);
+        return Promise.resolve(cached.value);
+      }
       if (cached && now() - cached.ts >= ttlMs) values.delete(key);
 
       let loading: Promise<T>;
@@ -22,7 +26,11 @@ export function createRequestCache<T>(ttlMs: number, now: () => number = Date.no
         return Promise.reject(error);
       }
       const tracked = loading.then((value) => {
-        if (!options.valid || options.valid(value)) values.set(key, { value, ts: now() });
+        if (capacity > 0 && inFlight.get(key) === tracked && (!options.valid || options.valid(value))) {
+          values.delete(key);
+          values.set(key, { value, ts: now() });
+          if (values.size > capacity) values.delete(values.keys().next().value!);
+        }
         return value;
       }).finally(() => {
         if (inFlight.get(key) === tracked) inFlight.delete(key);

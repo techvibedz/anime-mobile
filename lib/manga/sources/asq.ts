@@ -236,12 +236,15 @@ export function parseAsqDetail(html: string, id: string, chaptersHtml?: string |
 /** Reader pages from a chapter page. Scopes to `.reading-content` and only
  * keeps real chapter images (URL shape `/WP-manga/data/` or the chapter-img
  * class) so logos/banners/comment avatars never leak in. */
-export function parseAsqChapter(html: string, base: string): MangaReaderData {
+function asqScope(html: string) {
   const start = html.search(/reading-content/i);
   const scoped = start >= 0 ? html.slice(start) : html;
+  return scoped;
+}
+
+export function parseAsqChapter(html: string, base: string, tags?: string[] | null): MangaReaderData {
   const pages: string[] = [];
-  for (const m of scoped.matchAll(/<img\b[^>]*>/gi)) {
-    const tag = m[0];
+  for (const tag of tags ?? Array.from(asqScope(html).matchAll(/<img\b[^>]*>/gi), m => m[0])) {
     const abs = chapterImageUrl(tag, base || BASE);
     if (!abs || (!/\/WP-manga\/data\//i.test(abs) && !/wp-manga-chapter-img/i.test(tag))) continue;
     if (abs && !pages.includes(abs)) pages.push(abs);
@@ -366,7 +369,8 @@ export const asqSource: MangaSource = {
     const url = absoluteUrl(chapterId, BASE) ?? chapterId;
     const html = await fetchMangaHtml(url, mangaId || `${BASE}/`, "wp-manga-chapter-img");
     if (!html) throw new Error(`asq: chapter fetch failed for ${chapterId}`);
-    const reader = parseAsqChapter(html, url);
+    const { nativeExtract } = require("../../nativeCatalog") as typeof import("../../nativeCatalog");
+    const reader = parseAsqChapter(html, url, await nativeExtract("images", asqScope(html)));
     if (!reader.pages.length) throw new Error(`asq: no pages parsed for ${chapterId}`);
     return reader;
   },

@@ -45,6 +45,18 @@ async function main() {
   const fast = await withTimeout(Promise.resolve(8), 50, 9);
   assert.equal(fast, 8, "completed work must win before the deadline");
 
+  const small = createRequestCache<number>(100, () => 0, 2);
+  const read = (key: string, n: number) => small.run(key, async () => n);
+  await read("a", 1);
+  await read("b", 2);
+  await read("a", 3);
+  await read("c", 4);
+  assert.equal(await read("a", 5), 1);
+  assert.equal(await read("b", 6), 6);
+  const stale = small.run("race", async () => 7);
+  await small.run("race", async () => 8, { force: true });
+  await stale;
+  assert.equal(await read("race", 9), 8);
   console.log("request cache tests passed");
 }
 

@@ -158,11 +158,39 @@ export function witRelationMark(
   return "ذات صلة";
 }
 
+// Compute both directions in one native call. Season rules, ambiguous ties
+// and the loose rail-only rescue are shared with the synchronous fallback.
+export async function matchWitanimeBatch(
+  names: string[], cards: Card[], season: (title: string) => number,
+  opts?: { allowLoose?: boolean },
+): Promise<string | null> {
+  const fallback = () => matchWitanimeTitle(names, cards, season, opts);
+  const variants = witTitleVariants(names.map(witCleanTitle));
+  if (!variants.length || cards.length * variants.length < 8 || cards.length * variants.length > 4096) return fallback();
+  const pairs: [string, string][] = [];
+  const wanted = witWantedSeasons(names, season);
+  for (const card of new Map(cards.map(c => [c.href, c])).values()) {
+    if (!wanted.has(season(card.title))) continue;
+    const title = normFuzzy(witCleanTitle(card.title));
+    for (const variant of variants) {
+      const name = normFuzzy(variant);
+      pairs.push([name, title], [title, name]);
+    }
+  }
+  if (!pairs.length) return null;
+  const { computeBatch } = require("./nativeCatalog") as typeof import("./nativeCatalog");
+  const scores = await computeBatch("pairs", pairs);
+  if (!Array.isArray(scores) || scores.length !== pairs.length ||
+      !scores.every(s => Number.isFinite(s) && s >= 0 && s <= 1)) return fallback();
+  return matchWitanimeTitle(names, cards, season, opts, scores);
+}
+
 // Score complete names, never the shortened query sent to the site's search.
 export function matchWitanimeTitle(
   names: string[], cards: Card[], season: (title: string) => number,
-  opts?: { allowLoose?: boolean },
+  opts?: { allowLoose?: boolean }, scores?: readonly number[],
 ): string | null {
+  let index = 0;
   const variants = witTitleVariants(names.map((name) => witCleanTitle(name)));
   if (variants.length === 0) return null;
   const wantedSeasons = witWantedSeasons(names, season);
@@ -173,8 +201,8 @@ export function matchWitanimeTitle(
       let sym = 0;
       let loose = 0;
       for (const name of variants) {
-        const a = fuzzyScore(name, b);
-        const s = Math.min(a, fuzzyScore(b, name));
+        const a = scores ? scores[index++] : fuzzyScore(name, b);
+        const s = Math.min(a, scores ? scores[index++] : fuzzyScore(b, name));
         if (s > sym) sym = s;
         // Subtitle-style long form: the card BEGINS with the name ("Mushoku
         // Tensei Ⅱ: Isekai Ittara Honki Dasu" for "Mushoku Tensei II"), so the
@@ -254,7 +282,7 @@ export async function resolveWitanimeEpisode(
         tried.add(query);
         const results = await search(query).catch(() => null);
         if (results?.length) cards.push(...results);
-        const match = matchWitanimeTitle(names, cards, season);
+        const match = await matchWitanimeBatch(names, cards, season);
         if (match) return match;
       }
       return null;

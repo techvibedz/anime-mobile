@@ -3,7 +3,7 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import PantoufaDownloads from "../modules/pantoufa-downloads";
-import { resolveWitanimeEpisode, matchWitanimeTitle, witRelatedCards, witRelationMark, witSearchNames, witTitleScore } from "./witanimeMatch";
+import { resolveWitanimeEpisode, matchWitanimeBatch, witRelatedCards, witRelationMark, witSearchNames, witTitleScore } from "./witanimeMatch";
 import {
   scrapeWitanimeHome,
   scrapeEpisodesPage,
@@ -929,7 +929,7 @@ async function resolveWitanimeAnimeForTitle(
       if (results?.length) cards.push(...results);
       // allowLoose: rails-only (see matchWitanimeTitle) — the site often files
       // an anime under a longer official title than the one we scraped.
-      const match = matchWitanimeTitle(names, cards, tm_seasonNum, { allowLoose: true });
+      const match = await matchWitanimeBatch(names, cards, tm_seasonNum, { allowLoose: true });
       if (match) return match;
     }
     return null;
@@ -2153,8 +2153,9 @@ async function searchAnimeFresh(
     return true;
   };
   for (const item of cached) accept({ ...item });
+  const scores = new Map<string, number>();
   const rank = () => {
-    const scores = new Map(results.map((item) => [item.href, fuzzyScore(query, item.title)]));
+    for (const item of results) if (!scores.has(item.href)) scores.set(item.href, fuzzyScore(query, item.title));
     results.sort((a, b) => (scores.get(b.href) ?? 0) - (scores.get(a.href) ?? 0));
   };
   const emit = () => { rank(); onPartial?.(results.slice()); };

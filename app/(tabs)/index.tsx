@@ -30,7 +30,7 @@ import { getFavorites } from "../../lib/favorites";
 import { canonTitle } from "../../lib/relations";
 import { fetchAnimeRecommendations } from "../../lib/animeInfo";
 import type { RecItem } from "../../lib/animeInfo";
-import { pickTasteSeeds, rankRecommendations, type RankedRec } from "../../lib/recommend";
+import { pickTasteSeeds, rankRecommendations, rankFinalRecommendations, type RankedRec } from "../../lib/recommend";
 import { computeTaste, readTasteBundle, viewFromBundle, type TasteBundle } from "../../lib/taste";
 import { AniListPosterCard } from "../../components/AniListPosterCard";
 import { prewarmEntries } from "../../lib/anilistResolve";
@@ -958,7 +958,8 @@ const ForYouRail = memo(function ForYouRail({ history, width }: { history: Watch
         }),
       ));
       if (!alive) return;
-      const ranked = rank();
+      const ranked = await rankFinalRecommendations(batches, { excluded, cap: 15, weights });
+      if (!alive) return;
       forYouComputed = { seedKey, at: Date.now() };
       forYouMem = ranked;
       setItems(ranked);

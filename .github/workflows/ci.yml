@@ -31,6 +31,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Check catalog scoring against TypeScript through JNI
+        run: |
+          cargo test --locked --features android --manifest-path modules/pantoufa-search/rust/Cargo.toml
+          node scripts/check-rust-search.cjs
       - run: npm test
 
   release:
@@ -41,28 +45,49 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Check for an existing release before building
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$(jq -r '.expo.version' app.json)" >/dev/null 2>&1; then
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - uses: expo/expo-github-action@v8
+        if: steps.existing.outputs.published != 'true'
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
       - run: npm ci
+        if: steps.existing.outputs.published != 'true'
+      - name: Prepare Rust libraries for the production archive
+        if: steps.existing.outputs.published != 'true'
+        working-directory: modules/pantoufa-search/rust
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --locked --version 4.1.2
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../android/src/main/jniLibs build --locked --release --features android
       # Released APKs are the "production" profile (channel production) — the
       # profile every shipped build used. Building "preview" here would hand
       # users an APK on the preview channel, which stops matching the OTA
       # branch their install reads updates from.
       - name: Build release APK
+        if: steps.existing.outputs.published != 'true'
         run: eas build --profile production --platform android --non-interactive --wait --json > build.json
       - name: Download APK
+        if: steps.existing.outputs.published != 'true'
         run: |
           BUILD_URL=$(jq -r '.[0].artifacts.buildUrl' build.json)
           VERSION=$(jq -r '.expo.version' app.json)
           test -n "$BUILD_URL" && test "$BUILD_URL" != "null"
           curl --fail --location "$BUILD_URL" --output "pantoufa-$VERSION.apk"
+          java scripts/CheckRustApk.java "pantoufa-$VERSION.apk"
       - name: Create GitHub release
+        if: steps.existing.outputs.published != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

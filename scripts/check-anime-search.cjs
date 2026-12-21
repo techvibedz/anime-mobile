@@ -48,8 +48,9 @@ function api(overrides = {}, cached = null) {
   vm.runInNewContext(compile(functions) + '\nexports.searchAnime = searchAnime;', ctx);
   return { search: ctx.exports.searchAnime, written, logs };
 }
-function direct(fetcher, browser) {
+function direct(fetcher, browser, engine = null) {
   return load('lib/scraper/direct.ts', {
+    '../nativeCatalog': load('lib/nativeCatalog.ts', { expo: { requireOptionalNativeModule: () => engine } }),
     '@react-native-async-storage/async-storage': storage, './bus': { enqueue: browser },
     './scripts': { EXTRACT_RENDERED_HTML: marker => marker }, '../fuzzy': fuzzy, './a3rbCatalogSeed': { A3RB_CATALOG_SEED: '' }, '../remoteLog': { remoteLog() {} },
     '../videoProviders': { ...providers, VIDEO_USER_AGENT: 'Mozilla/5.0' }, './sourceDomains': domains, './timing': load('lib/scraper/timing.ts'), './cfGate': load('lib/scraper/cfGate.ts'), './hedge': load('lib/scraper/hedge.ts'),
@@ -134,18 +135,29 @@ async function checks() {
 
   const slugs = [...Array.from({ length: 12 }, (_, n) => `jojo-part-${n + 1}`), 'heat-guy-j'];
   let concurrent = 0, maxConcurrent = 0;
+  const engine = { available: false };
   const family = direct(async url => {
     if (url.endsWith('.xml')) return response(slugs.map(slug => `<loc>https://anime3rb.com/titles/${slug}</loc>`).join(''));
     concurrent++; maxConcurrent = Math.max(maxConcurrent, concurrent);
     await wait(1); concurrent--;
     return response(titlePage(url.split('/').pop()));
-  }, async () => null);
+  }, async () => null, engine);
   const familyRows = [];
   const familyResult = await family.searchAnime3rbDirectList('jojo', card => familyRows.push(card));
   assert.equal(familyResult.length, 12, 'Anime3rb must expose all JoJo parts, not one title or top five');
   assert.equal(familyRows.length, 12);
   assert.ok(maxConcurrent <= 3, 'catalog hydration must not stampede the source');
   assert.equal((await family.searchAnime3rbDirectList("JoJo's bizarre adventure")).length, 12, 'word queries recover franchise entries despite a different title language');
+
+  const searchParts = () => family.searchAnime3rbCatalogFuzzy('jojo part 2', 12);
+  const reference = await searchParts();
+  engine.available = true;
+  engine.scoreBatchV1 = async (q, batch) => batch.split('\n').map(t => fuzzy.fuzzyScoreNormalized(q, t));
+  assert.deepEqual(await searchParts(), reference, 'batch path preserves season adjustments and order');
+  engine.scoreBatchV1 = async (_, batch) => batch.split('\n').map(() => 0);
+  assert.equal((await searchParts()).length, 0, 'native zero scores are honored');
+  engine.scoreBatchV1 = async () => [1];
+  assert.deepEqual(await searchParts(), reference, 'partial batches fall back to the full JS scan');
 
   // Run the actual screen callbacks: editing/clearing must invalidate older results.
   const screen = fs.readFileSync('app/(tabs)/search.tsx', 'utf8');
@@ -202,4 +214,5 @@ async function liveCheck() {
   assert.equal(opened.length, 2, 'both previously missing Stone Ocean batches open (one card each)');
   console.log(JSON.stringify({ query: 'jojo', counts, incompleteSources: result.data.incompleteSources, opened }, null, 2));
 }
-(live ? liveCheck() : checks()).catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { direct, response };
+if (require.main === module) (live ? liveCheck() : checks()).catch(error => { console.error(error); process.exitCode = 1; });

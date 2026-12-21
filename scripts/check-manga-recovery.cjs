@@ -257,6 +257,7 @@ assert.equal(position.userInteractedRef.current, true);
   const fuzzy = load("lib/fuzzy.ts", {});
   const aggregate = load("lib/manga/aggregate.ts", {
     "@react-native-async-storage/async-storage": { getItem: async () => null, setItem: async () => {} },
+    "../nativeCatalog": { nativeCatalogScores: async () => null },
     "../fuzzy": fuzzy,
     "../requestCache": { createRequestCache: () => ({ run: (_, fn) => fn() }), withTimeout: (promise) => promise },
     "./api": { readCachedMangaHome: async source => source === "asq" ? cachedHome : null, async searchManga(source, query, options) {

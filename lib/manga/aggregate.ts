@@ -362,14 +362,21 @@ export async function searchMergedManga(
   const q = query.trim();
   if (!q) return [];
   const collected: MangaCard[] = [];
-  const results = () => mergeCards(collected).sort((a, b) => strictTitleScore(q, b.title) - strictTitleScore(q, a.title));
+  const cache = new Map<string, number>();
+  const score = (title: string) => {
+    if (!cache.has(title)) cache.set(title, strictTitleScore(q, title));
+    return cache.get(title)!;
+  };
+  const results = () => mergeCards(collected).sort((a, b) => score(b.title) - score(a.title));
   // Home cards remain searchable when a source's search is temporarily down.
   // Genre membership is only known by the source, so don't bypass that filter.
   if ((options?.page ?? 1) === 1 && !options?.genres?.length) {
     const home = await readCachedMergedHome();
     if (home) {
       const known = [...home.featured, ...home.sections.flatMap(section => section.items)];
-      collected.push(...known.filter(card => fuzzyScore(q, card.title) >= 0.8));
+      const { nativeCatalogScores } = require("../nativeCatalog") as typeof import("../nativeCatalog");
+      const scores = await nativeCatalogScores(normFuzzy(q), known.map(card => card.title), normFuzzy);
+      collected.push(...known.filter((card, i) => (scores?.[i] ?? fuzzyScore(q, card.title)) >= 0.8));
       if (collected.length) onPartial?.(results());
     }
   }

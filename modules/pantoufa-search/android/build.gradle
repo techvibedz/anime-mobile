@@ -1,0 +1,40 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.pantoufasearch'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.pantoufasearch"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+// Opt in per build. A normal build must also work without a Rust toolchain.
+if (System.getenv("EAS_BUILD_PROFILE") == "production") {
+  ["arm64-v8a", "armeabi-v7a"].each { abi ->
+    if (!file("src/main/jniLibs/${abi}/libpantoufa_search.so").isFile()) {
+      throw new GradleException("Missing prebuilt Pantoufa Rust library for ${abi}")
+    }
+  }
+}
+if (System.getenv("PANTOUFA_RUST_SEARCH") == "1") {
+  def libs = layout.buildDirectory.dir("generated/rustJni")
+  def abis = (findProperty("reactNativeArchitectures") ?: "arm64-v8a,armeabi-v7a").split(",")
+  android.sourceSets.main.jniLibs.srcDir(libs)
+  def buildRust = tasks.register("buildRustSearch", Exec) {
+    workingDir file("../rust")
+    inputs.files(fileTree("../rust/src"), file("../rust/Cargo.toml"), file("../rust/Cargo.lock"))
+    inputs.property("abis", abis.join(","))
+    outputs.dir(libs)
+    environment "CARGO_TARGET_DIR", layout.buildDirectory.dir("cargo").get().asFile.absolutePath
+    commandLine(["cargo", "ndk"] + abis.collectMany { ["-t", it] } +
+      ["-o", libs.get().asFile.absolutePath, "build", "--locked", "--release", "--features", "android"])
+  }
+  tasks.named("preBuild").configure { dependsOn(buildRust) }
+}

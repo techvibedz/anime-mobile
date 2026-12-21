@@ -184,3 +184,30 @@ export function rankRecommendations(
     .sort((a, b) => b.score - a.score || (b.seasonYear ?? 0) - (a.seasonYear ?? 0))
     .slice(0, cap);
 }
+
+// Keep progressive previews synchronous. Offload the final weighted merge
+// without sending titles, images or account information through JNI.
+export async function rankFinalRecommendations(
+  batches: readonly (readonly RecItem[])[],
+  opts: Parameters<typeof rankRecommendations>[1] = {},
+): Promise<RankedRec[]> {
+  const fallback = () => rankRecommendations(batches, opts);
+  const first = new Map<number, RecItem>();
+  const input = batches.map((batch, i) => [opts.weights?.[i] ?? 1, batch.map(item => {
+    if (!first.has(item.anilistId)) first.set(item.anilistId, item);
+    return [item.anilistId, item.rating, item.seasonYear ?? 0];
+  })]);
+  if (!first.size) return [];
+  const { computeBatch } = require("./nativeCatalog") as typeof import("./nativeCatalog");
+  const rows = await computeBatch("recommendations", input);
+  if (!Array.isArray(rows) || rows.length !== first.size) return fallback();
+  const ranked: RankedRec[] = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length !== 2 || !Number.isFinite(row[1])) return fallback();
+    const item = first.get(row[0]);
+    if (!item) return fallback();
+    first.delete(row[0]);
+    ranked.push({ ...item, score: row[1] });
+  }
+  return ranked.filter(item => !opts.excluded?.(item)).slice(0, opts.cap ?? 15);
+}

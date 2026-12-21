@@ -635,13 +635,42 @@ export function parseWitCards(html: string): WitCard[] {
   return out;
 }
 
+// The native parser returns raw captures. Apply the same source-specific
+// URL, badge and deduplication rules as the synchronous reference parsers.
+function extractor() {
+  return (require("../nativeCatalog") as typeof import("../nativeCatalog")).nativeExtract;
+}
+
+async function listingCards(html: string, source: "wit" | "up4"): Promise<WitCard[]> {
+  const rows = await extractor()(source, html);
+  if (!rows) return source === "wit" ? parseWitCards(html) : parseUp4SearchCards(html);
+  const cards: WitCard[] = [];
+  const seen = new Set<string>();
+  const text = (s: string) => htmlDecode(s.replace(/<[^>]+>/g, ""));
+  for (const [link, heading, image, kind, status, badges] of rows) {
+    let href = badges ? htmlDecode(link) : link.trim();
+    if (!href || (!badges && !href.includes("/anime/"))) continue;
+    if (source === "up4") href = up4AbsoluteUrl(href);
+    if (seen.has(href)) continue;
+    const title = text(heading);
+    if (!title) continue;
+    const type = badges
+      ? badges.map(text).find(value => /^(?:TV|TV Short|OVA|ONA|Special|Music|PV|CM|فيلم)$/i.test(value)) || null
+      : kind === null ? null : text(kind);
+    seen.add(href);
+    cards.push({ title, href, image: witUpgradeImg(image), type,
+      status: status === null ? null : text(status), synopsis: null });
+  }
+  return cards;
+}
+
 // Fetch + parse a witanime listing page (genre or all-anime). Returns null on a
 // fetch failure so the caller can fall back to the WebView scrape.
 export async function fetchWitListingDirect(url: string): Promise<WitCard[] | null> {
   const base = await getWitBase();
   const html = await fetchHtml(rewriteWitUrl(url, base), base + "/");
   if (!html) return null;
-  return parseWitCards(html);
+  return listingCards(html, "wit");
 }
 
 /* ── Witanime anime-page recommendation widgets ─────────────────────────────
@@ -875,12 +904,6 @@ function toWitHomeAnimes(cards: WitCard[]): WitHomeAnime[] {
   }));
 }
 
-function parseWitHomeAnimes(html: string): WitHomeAnime[] {
-  return toWitHomeAnimes(parseWitCards(html));
-}
-
-// Slice one server-rendered home section: from its <h2> heading to the
-// section's closing tag (or the rest of the page if the section never closes).
 function witSectionHtml(html: string, heading: string): string {
   const m = new RegExp(`<h2[^>]*>\\s*${heading}\\s*</h2>`).exec(html);
   if (!m || m.index == null) return "";
@@ -1017,7 +1040,7 @@ export async function fetchWitHomeDirect(): Promise<WitHome | null> {
   // the home screen wait longer before trying the path that actually works.
   const html = await fetchHtml(base + "/", base + "/", [7000]);
   if (!html) return null;
-  const animes = parseWitHomeAnimes(html);
+  const animes = toWitHomeAnimes(await listingCards(html, "wit"));
   const episodes = parseWitHomeEpisodes(html);
   if (animes.length === 0 && episodes.length === 0) return null;
   const featured = parseWitFeatured(html);
@@ -1315,7 +1338,7 @@ export async function searchWitanimeDirect(query: string): Promise<WitCard[] | n
   const direct = await witSearchRequest(url, base + "/");
   const html = direct && !looksLikeCfChallenge(direct) ? direct : await fetchHtmlViaWebView(url, "og:title", true);
   if (!html) return null;
-  return parseWitCards(html);
+  return listingCards(html, "wit");
 }
 
 /* ── Title matching (mirrors EXTRACT_TITLE_MATCH in scripts.ts) ── */
@@ -1515,7 +1538,11 @@ export async function searchAnime4upDirectList(
   const url = `${UP4_BASE}/?search_param=animes&s=${encodeURIComponent(query)}`;
   const html = await fetchSourceHtml(url, UP4_BASE + "/", "og:title");
   if (!html) return null;
-  const out: { title: string; href: string; image: string | null; type: string | null; status: string | null; synopsis: string | null }[] = [];
+  return listingCards(html, "up4");
+}
+
+function parseUp4SearchCards(html: string): WitCard[] {
+  const out: WitCard[] = [];
   const seen = new Set<string>();
   const blocks = html.split("anime-card-container");
   for (let i = 1; i < blocks.length; i++) {
@@ -1555,28 +1582,8 @@ export async function searchAnime4upDirectList(
 // Parse anime4up's standard .anime-card-container cards (season / movie listing
 // pages and home widgets all use this markup) from static HTML. Same block-split
 // shape as searchAnime4upDirectList.
-function parseAnime4upCards(
-  html: string,
-): { title: string; href: string; image: string | null; type: string | null }[] {
-  const out: { title: string; href: string; image: string | null; type: string | null }[] = [];
-  const seen = new Set<string>();
-  const blocks = html.split("anime-card-container");
-  for (let i = 1; i < blocks.length; i++) {
-    const b = blocks[i];
-    const tm = b.match(/anime-card-title[^>]*>\s*<h3[^>]*>\s*<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
-    if (!tm) continue;
-    let href = (tm[1] || "").trim();
-    if (href.indexOf("/anime/") < 0) continue;
-    href = up4AbsoluteUrl(href);
-    if (seen.has(href)) continue;
-    const title = htmlDecode((tm[2] || "").replace(/<[^>]+>/g, ""));
-    if (!title) continue;
-    seen.add(href);
-    const im = b.match(/<img[^>]*\b(?:data-src|data-original|data-image|src)=["']([^"']+)["']/i);
-    const ty = b.match(/anime-card-type[^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>/i);
-    out.push({ title, href, image: im ? witUpgradeImg(im[1]) : null, type: ty ? htmlDecode(ty[1].replace(/<[^>]+>/g, "")) : null });
-  }
-  return out;
+function listingSummary({ title, href, image, type }: WitCard) {
+  return { title, href, image, type };
 }
 
 // witanime's full movie listing — every movie in ONE static GET (no server
@@ -1597,13 +1604,17 @@ export async function fetchAnime4upHomeDirect(): Promise<
 > {
   const html = await fetchSourceHtml(UP4_BASE + "/", UP4_BASE + "/", "anime-card-container");
   if (!html) return null;
-  return parseAnime4upHomeHtml(html);
+  return anime4upHome(html, await listingCards(html, "up4"));
 }
 
 export function parseAnime4upHomeHtml(html: string): WitHome | null {
+  return anime4upHome(html, parseUp4SearchCards(html));
+}
+
+function anime4upHome(html: string, cards: WitCard[]): WitHome | null {
   const { featured, episodes } = parseHomeSlides(html);
-  const animes: WitHomeAnime[] = parseAnime4upCards(html).map((card) => ({
-    ...card,
+  const animes: WitHomeAnime[] = cards.map((card) => ({
+    ...listingSummary(card),
     status: null,
     description: null,
     isNew: true,
@@ -1696,7 +1707,7 @@ export async function fetchAnime4upSeasonListing(): Promise<
   const candidates = [...(linked ? [linked] : []), ...anime4upSeasonUrls(new Date())];
   for (const url of candidates) {
     const html = await fetchHtml(url, UP4_BASE + "/", [8000]);
-    const cards = html ? parseAnime4upCards(html) : [];
+    const cards = html ? (await listingCards(html, "up4")).map(listingSummary) : [];
     if (cards.length) return cards;
   }
   return null;
@@ -1845,8 +1856,7 @@ export function parseUp4Episodes(
     const pagination = /<(?:div|nav)[^>]*class=["'][^"']*\bpagination\b/i.exec(rest);
     html = rest.slice(0, pagination?.index);
   }
-  const out: { title: string; number: number; type: string; screenshot: string; href: string }[] = [];
-  const seen = new Set<string>();
+  const links: [string, string | null][] = [];
   // Match an episode anchor and grab the whole opening tag so title= (which may
   // appear before OR after href=) is in scope.
   const re = /<a\b([^>]*\bhref=["'][^"']*\/episode\/[^"']+["'][^>]*)>/gi;
@@ -1855,12 +1865,25 @@ export function parseUp4Episodes(
     const tag = m[1] || "";
     const hrefM = tag.match(/\bhref=["']([^"']+)["']/i);
     if (!hrefM) continue;
-    let href = (hrefM[1] || "").trim();
+    links.push([hrefM[1], tag.match(/\btitle=["']([^"']*)["']/i)?.[1] ?? null]);
+  }
+  return episodeRows(links);
+}
+
+async function listingEpisodes(html: string) {
+  const links = await extractor()("episodes", html);
+  return links ? episodeRows(links) : parseUp4Episodes(html);
+}
+
+function episodeRows(links: [string, string | null][]) {
+  const out: { title: string; number: number; type: string; screenshot: string; href: string }[] = [];
+  const seen = new Set<string>();
+  for (const [link, rawTitle] of links) {
+    let href = link.trim();
     if (!href) continue;
     href = up4AbsoluteUrl(href.indexOf("//") === 0 ? "https:" + href : href);
     if (seen.has(href)) continue;
-    const titleM = tag.match(/\btitle=["']([^"']*)["']/i);
-    const title = titleM ? titleM[1] : undefined;
+    const title = rawTitle ?? undefined;
     // A movie's single entry carries no number ("…/episode/فيلم-<slug>/"); it
     // is episode 1 everywhere else (anime3rb /episode/<slug>/1, MAL players).
     let num = up4EpisodeNumber(href, title);
@@ -1903,7 +1926,7 @@ export async function findUp4EpisodeAcrossPages(
 ): Promise<string | null> {
   const html = await fetchSourceHtml(animeUrl, UP4_BASE + "/", "/episode/");
   if (!html) return null;
-  const eps = parseUp4Episodes(html);
+  const eps = await listingEpisodes(html);
   const hit = eps.find((e) => e.number === epNumber);
   if (hit) return hit.href;
   if (eps.length === 0) return null;
@@ -1928,7 +1951,7 @@ export async function findUp4EpisodeAcrossPages(
     visited.add(page);
     const ph = await fetchSourceHtml(up4PageUrl(animeUrl, page), UP4_BASE + "/", "/episode/");
     if (!ph) return null;
-    const pe = parseUp4Episodes(ph);
+    const pe = await listingEpisodes(ph);
     if (pe.length === 0) return null;
     const phit = pe.find((e) => e.number === epNumber);
     if (phit) return phit.href;
@@ -2746,12 +2769,11 @@ async function downloadA3rbCatalog(): Promise<string[]> {
     a3rbNextDownloadAt = Date.now() + A3RB_CATALOG_RETRY_MS;
     return a3rbCatalog?.slugs ?? a3rbSeedSlugs();
   }
-  const slugs: string[] = [];
   const re = /<loc>\s*https?:\/\/anime3rb\.com\/titles\/([^<\s]+?)\/?\s*<\/loc>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml))) {
-    try { slugs.push(decodeURIComponent(m[1])); } catch { slugs.push(m[1]); }
-  }
+  const rawSlugs = await extractor()("slugs", xml) ?? Array.from(xml.matchAll(re), m => m[1]);
+  const slugs = rawSlugs.map(slug => {
+    try { return decodeURIComponent(slug); } catch { return slug; }
+  });
   // A truncated transfer still adds what it carried, but doesn't count as a
   // refresh — another download is tried after the back-off.
   const complete = /<\/urlset>\s*$/.test(xml);
@@ -2976,6 +2998,8 @@ export async function searchAnime3rbCatalogFuzzy(
   await warmA3rbInfo(slugs);
   const wantSeason = a3rbSeasonOf(title.toLowerCase());
   const want = normFuzzy(title);
+  const { nativeCatalogScores } = require("../nativeCatalog") as typeof import("../nativeCatalog");
+  const nativeScores = await nativeCatalogScores(want, slugs, slug => a3rbInfo(slug).norm);
   const scored: { slug: string; score: number }[] = [];
   let sliceAt = Date.now();
   for (let i = 0; i < slugs.length; i++) {
@@ -2985,7 +3009,7 @@ export async function searchAnime3rbCatalogFuzzy(
     }
     const slug = slugs[i];
     const info = a3rbInfo(slug);
-    const score = fuzzyScoreNormalized(want, info.norm);
+    const score = nativeScores?.[i] ?? fuzzyScoreNormalized(want, info.norm);
     if (score < 0.62) continue;
     const adj = info.season === wantSeason ? 0.04 : -0.08;
     scored.push({ slug, score: score + adj });
@@ -3078,21 +3102,21 @@ function a3rbMetaContent(html: string, prop: string): string | null {
 // exposes through its "load more" control) — each card is a valid, playable
 // URL. The parsed set is used to cap the range so we never invent episodes
 // beyond what the site actually has.
-function parseA3rbEpisodesFromTitle(html: string, slug: string): A3rbEpisode[] {
+async function parseA3rbEpisodesFromTitle(html: string, slug: string): Promise<A3rbEpisode[]> {
   const nums = new Set<number>();
   // anime3rb is Livewire-rendered: episode links appear both as plain <a href>
   // and inside JSON snapshots where slashes are escaped (…\/episode\/slug\/11).
   // Unescape so a single scan catches both forms.
-  html = html.replace(/\\\//g, "/");
+  const links = await extractor()("a3rbEpisodes", html);
   // Slug may be percent-encoded in the page's hrefs; compare decoded forms.
   const wantSlug = slug.toLowerCase();
   const re = /\/episode\/([^/"'\s\\]+)\/(\d+)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) {
-    let s = m[1];
+  const rows = links ?? Array.from(html.replace(/\\\//g, "/").matchAll(re), m => [m[1], m[2]]);
+  for (const [rawSlug, number] of rows) {
+    let s = rawSlug;
     try { s = decodeURIComponent(s); } catch {}
     if (s.toLowerCase() !== wantSlug) continue;
-    const n = parseInt(m[2], 10);
+    const n = parseInt(number, 10);
     if (!isNaN(n) && n > 0 && n < 5000) nums.add(n);
   }
   if (nums.size === 0) return [];
@@ -3249,7 +3273,7 @@ async function scrapeAnime3rbTitlePageFresh(titleUrl: string, background: boolea
 
   const genres = parseA3rbGenres(html);
 
-  const episodes = parseA3rbEpisodesFromTitle(html, slug);
+  const episodes = await parseA3rbEpisodesFromTitle(html, slug);
   return { title, poster, synopsis, genres, episodes };
 }
 

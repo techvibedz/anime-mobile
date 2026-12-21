@@ -293,13 +293,16 @@ export function parseMangalikDetail(html: string, id: string): MangaDetail | nul
 
 /** Reader pages from a chapter page: `.reading-content` images only, so the
  * header logo, ad banners and comment avatars never leak in. */
-export function parseMangalikChapter(html: string, base: string): MangaReaderData | null {
+function mangalikScope(html: string) {
   const start = html.search(/<div class="reading-content"/i);
   const open = start >= 0 ? start : html.search(/reading-content/i);
   const scope = open >= 0 ? html.slice(open) : html;
+  return scope;
+}
+
+export function parseMangalikChapter(html: string, base: string, tags?: string[] | null): MangaReaderData | null {
   const pages: string[] = [];
-  for (const m of scope.matchAll(/<img\b[^>]*>/gi)) {
-    const tag = m[0];
+  for (const tag of tags ?? Array.from(mangalikScope(html).matchAll(/<img\b[^>]*>/gi), m => m[0])) {
     const abs = chapterImageUrl(tag, base || SITE);
     if (!abs) continue;
     const isChapter = /wp-manga-chapter-img/i.test(tag) || /\/data\//i.test(abs);
@@ -402,7 +405,8 @@ export const mangalikSource: MangaSource = {
     const url = `${SITE}/manga/${encodeURIComponent(slug)}/${encodeURIComponent(chapterId)}/`;
     const html = await fetchMangaHtml(url, `${SITE}/manga/${encodeURIComponent(slug)}/`, "wp-manga-chapter-img");
     if (!html) throw new Error(`mangalik: chapter fetch failed for ${chapterId}`);
-    const reader = parseMangalikChapter(html, url);
+    const { nativeExtract } = require("../../nativeCatalog") as typeof import("../../nativeCatalog");
+    const reader = parseMangalikChapter(html, url, await nativeExtract("images", mangalikScope(html)));
     if (!reader) throw new Error(`mangalik: no pages parsed for ${chapterId}`);
     return reader;
   },

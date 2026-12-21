@@ -26,9 +26,13 @@ async function main() {
   const queries = ["", "a", "narto", "naruto shuppudin", "one piece", "jojo part 6",
     "fullmetal", "Re:Zero", "ناروتو", "انمي وَن بيس", "ecole", "hunter x hunter", "bleech"].map(normFuzzy);
   const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin/java") : "java";
+  const javac = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin/javac") : "javac";
+  const classes = path.join(target, "jni-tests");
+  fs.mkdirSync(classes, { recursive: true });
+  execFileSync(javac, ["-d", classes, path.join(dir, "tests/PantoufaSearchModule.java")], { stdio: "inherit" });
   const invoke = (input, ...args) => execFileSync(java, [
     "-Djava.library.path=" + path.join(target, bench ? "release" : "debug"),
-    path.join(dir, "tests/PantoufaSearchModule.java"), ...args], {
+    "-cp", classes, "expo.modules.pantoufasearch.PantoufaSearchModule", ...args], {
     input, maxBuffer: 16 * 1024 * 1024,
   });
   const run = (qs, rows, ...args) => invoke(qs.join("\n") + "\t" + rows.join("\n"), ...args);

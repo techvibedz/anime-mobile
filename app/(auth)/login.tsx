@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { View, Text, Pressable, TextInput, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
+import { View, Text, Pressable, TextInput, StyleSheet, KeyboardAvoidingView, Platform, ScrollView } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -117,7 +118,7 @@ export default function Login() {
               style={ss.googleBtn}
             >
               {googleLoading ? (
-                <ActivityIndicator color="#111" />
+                <LogoLoader color="#111" />
               ) : (
                 <>
                   <Ionicons name="logo-google" size={18} color="#111" />
@@ -229,7 +230,7 @@ export default function Login() {
               style={ss.submitBtn}
             >
               {loading ? (
-                <ActivityIndicator color={C.textOnAccent} />
+                <LogoLoader color={C.textOnAccent} />
               ) : (
                 <>
                   <Ionicons name="log-in-outline" size={16} color={C.textOnAccent} />

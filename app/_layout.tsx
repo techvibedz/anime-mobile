@@ -8,7 +8,8 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useFonts } from "expo-font";
-import { View, ActivityIndicator, I18nManager, AppState } from "react-native";
+import { View, I18nManager, AppState } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import * as Updates from "expo-updates";
 import * as SplashScreen from "expo-splash-screen";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -48,6 +49,7 @@ import { UpdateModal } from "../components/UpdateModal";
 import { ScraperHost } from "../lib/scraper";
 import { startCfWarmup } from "../lib/scraper/cfWarm";
 import { BypassHost } from "../components/BypassHost";
+import { refreshRemote as refreshContentFilter } from "../lib/contentFilter";
 import { ContentActionSheetHost } from "../components/ContentActionSheet";
 import { initAds } from "../lib/ads";
 import { SidebarProvider } from "../components/Sidebar";
@@ -313,6 +315,13 @@ function AuthGate() {
     return () => { clearTimeout(timer); sub.remove(); };
   }, [ready]);
 
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", state => {
+      if (state === "active") void refreshContentFilter();
+    });
+    return () => sub.remove();
+  }, []);
+
   // Update checks (APK first, then OTA)
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   // Each prompt surfaces at most once per app session, so the foreground
@@ -387,7 +396,7 @@ function AuthGate() {
   if (!ready) {
     return (
       <View style={{ flex: 1, backgroundColor: C.void, alignItems: "center", justifyContent: "center" }}>
-        <ActivityIndicator size="large" color={C.accent} />
+        <LogoLoader size="large" color={C.accent} />
       </View>
     );
   }
@@ -422,6 +431,7 @@ function AuthGate() {
         <Stack.Screen name="schedule" />
         <Stack.Screen name="upcoming" />
         <Stack.Screen name="seasons" />
+        <Stack.Screen name="dubbed" />
         <Stack.Screen name="popular/[kind]" />
         <Stack.Screen name="downloads" />
         <Stack.Screen name="smart-search" />

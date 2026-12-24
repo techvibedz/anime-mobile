@@ -1,3 +1,5 @@
+import { useSuppressed } from "../lib/contentFilter";
+import { openContentActions } from "../components/ContentActionSheet";
 // "أنمي اليوم" — one great anime a day from an all-time best-of pool
 // (lib/dailyPool: finished, highly rated, widely watched first entries).
 // The order is a no-repeat daily shuffle (lib/dailyPick), so a title only
@@ -191,7 +193,9 @@ export function AnimeOfTheDay() {
     Share.share({ message: t.shareAnimePlain(pick.title) }).catch(() => {});
   }, [pick]);
 
-  if (!pick) return null;
+  const target = { title: pick?.title ?? "", titleEnglish: pick?.titleEnglish, image: pick?.poster };
+  const hidden = useSuppressed(target);
+  if (!pick || hidden) return null;
 
   return (
     <Rise style={s.section}>
@@ -204,7 +208,7 @@ export function AnimeOfTheDay() {
         <Text style={s.sub}>{t.dailySub}</Text>
       </View>
 
-      <Glass style={s.card} radius={R.xl}>
+      <Pressable onLongPress={() => openContentActions(target)}><Glass style={s.card} radius={R.xl}>
         {pick.poster ? (
           <Image
             source={{ uri: posterUrl(pick.poster, POSTER_W) }}
@@ -264,7 +268,7 @@ export function AnimeOfTheDay() {
             </Pressable>
           </View>
         </View>
-      </Glass>
+      </Glass></Pressable>
     </Rise>
   );
 }

@@ -1,3 +1,4 @@
+import { useVisibleItems, animeTarget } from "../../lib/contentFilter";
 import { useEffect, useState, useCallback, useRef, memo } from "react";
 import { noteScrollActivity } from "../../lib/scrollIdle";
 import {
@@ -5,12 +6,12 @@ import {
   Text,
   Pressable,
   FlatList,
-  ActivityIndicator,
-  RefreshControl,
   StyleSheet,
   Modal,
   ScrollView,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -148,7 +149,7 @@ const GridCard = memo(function GridCard({
 }) {
   const epNum = isEpisodeType ? episodeNumberFrom(item as EpisodeItem) : null;
   return (
-    <PosterCard
+    <PosterCard identity={animeTarget(item)}
       width={width}
       layout={layout}
       image={item.image}
@@ -174,6 +175,7 @@ export default function SeeAllScreen() {
   }>();
   const insets = useSafeAreaInsets();
   const [items, setItems] = useState<(AnimeItem | EpisodeItem)[]>([]);
+  const visibleCards = useVisibleItems(items ?? [], animeTarget);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasNext, setHasNext] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -260,7 +262,7 @@ export default function SeeAllScreen() {
 
       <FlatList onScroll={noteScrollActivity} scrollEventThrottle={32}
         key={`${cards.layout}-${cards.columns}`}
-        data={items}
+        data={visibleCards}
         numColumns={cards.columns}
         keyExtractor={(item, i) => item.href + i}
         showsVerticalScrollIndicator={false}
@@ -274,7 +276,7 @@ export default function SeeAllScreen() {
         onEndReached={loadMore}
         onEndReachedThreshold={1.5}
         refreshControl={
-          <RefreshControl
+          <LogoRefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
             tintColor={C.accent}
@@ -284,7 +286,7 @@ export default function SeeAllScreen() {
         }
         ListHeaderComponent={<Text style={s.resultCount}>{isEpisodeType ? t.episodeCount(items.length) : t.scheduleCount(items.length)}</Text>}
         ListFooterComponent={loadingMore
-          ? <ActivityIndicator color={C.accent} style={{ paddingVertical: 20 }} />
+          ? <LogoLoader color={C.accent} style={{ paddingVertical: 20 }} />
           : isPaginated && hasNext && items.length > 0
             // onEndReached won't re-fire if a cycle added nothing while the
             // user sits at the bottom; this keeps the list from dead-ending.

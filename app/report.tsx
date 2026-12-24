@@ -6,11 +6,11 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -190,7 +190,7 @@ export default function ReportScreen() {
             disabled={sending}
           >
             {sending ? (
-              <ActivityIndicator size="small" color={C.textOnAccent} />
+              <LogoLoader size="small" color={C.textOnAccent} />
             ) : (
               <Ionicons name="send" size={16} color={C.textOnAccent} />
             )}

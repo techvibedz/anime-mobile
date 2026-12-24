@@ -1,3 +1,5 @@
+import { useSuppressed } from "../../lib/contentFilter";
+import { openContentActions } from "../../components/ContentActionSheet";
 // AniList title detail — used for Upcoming anime (and their relations), which
 import { noteScrollActivity } from "../../lib/scrollIdle";
 // aren't on our sources yet, so everything here comes from AniList: banner,
@@ -7,8 +9,14 @@ import { noteScrollActivity } from "../../lib/scrollIdle";
 
 import { useEffect, useState, useCallback } from "react";
 import {
-  View, Text, ScrollView, Pressable, StyleSheet, Linking, ActivityIndicator,
+  View,
+  Text,
+  ScrollView,
+  Pressable,
+  StyleSheet,
+  Linking,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -118,6 +126,8 @@ export default function TitleDetailScreen() {
 
   const title = data?.title || fallbackTitle;
   const malScore = useMalRating(title);
+  const target = { title, image: data?.cover };
+  const hidden = useSuppressed(target);
   const banner = data?.banner || data?.cover || fallbackBanner || fallbackImg;
   const status = data?.status ? STATUS_AR[data.status] || data.status : null;
   const airDate = formatStartDate(data?.startAt ?? null, data?.startPrecision);
@@ -136,8 +146,8 @@ export default function TitleDetailScreen() {
     <View style={ss.root}>
       <ScrollView onScroll={noteScrollActivity} scrollEventThrottle={32} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}>
         {/* Banner */}
-        <View style={ss.banner}>
-          {banner ? (
+        <Pressable style={ss.banner} onLongPress={() => openContentActions(target)}>
+          {banner && !hidden ? (
             <Image source={{ uri: banner }} style={{ width: "100%", height: BANNER_H }} contentFit="cover" cachePolicy="memory-disk" transition={200} />
           ) : (
             <View style={[{ width: "100%", height: BANNER_H }, { backgroundColor: C.surface }]} />
@@ -147,7 +157,7 @@ export default function TitleDetailScreen() {
             locations={[0, 0.3, 0.7, 1]}
             style={StyleSheet.absoluteFill}
           />
-        </View>
+        </Pressable>
 
         <View style={ss.body}>
           {/* Title + soon badge */}
@@ -193,7 +203,7 @@ export default function TitleDetailScreen() {
           </View>
 
           {loading && !data ? (
-            <ActivityIndicator color={C.accent} style={{ marginTop: 28 }} />
+            <LogoLoader color={C.accent} style={{ marginTop: 28 }} />
           ) : null}
 
           {/* Synopsis (translated to Arabic) */}
@@ -202,7 +212,7 @@ export default function TitleDetailScreen() {
               <Text style={ss.sectionTitle}>{t.titleStory}</Text>
               {synopsisAr === null ? (
                 <View style={ss.translating}>
-                  <ActivityIndicator size="small" color={C.accent} />
+                  <LogoLoader size="small" color={C.accent} />
                   <Text style={ss.translatingText}>{t.translating}</Text>
                 </View>
               ) : (
@@ -222,7 +232,7 @@ export default function TitleDetailScreen() {
               <Text style={ss.sectionTitle}>{t.titleSeriesStory}</Text>
               {seriesAr === null ? (
                 <View style={ss.translating}>
-                  <ActivityIndicator size="small" color={C.accent} />
+                  <LogoLoader size="small" color={C.accent} />
                   <Text style={ss.translatingText}>{t.translating}</Text>
                 </View>
               ) : (

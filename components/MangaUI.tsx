@@ -1,5 +1,7 @@
+import { openContentActions } from "./ContentActionSheet";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { M, MT, MANGA_FILL } from "../lib/manga/design";
@@ -69,13 +71,13 @@ export const MangaCover = memo(function MangaCover({ uri, alts, style, label, di
 }, (a, b) => a.uri === b.uri && a.label === b.label && a.style === b.style
   && a.displayWidth === b.displayWidth && sameAlts(a.alts, b.alts));
 
-export const MangaCardTile = memo(function MangaCardTile({ image, imageAlts, title, width, layout = "comfortable", subtitle, rank, topRight, onPress }: {
-  image?: string | null; imageAlts?: (string | null)[]; title: string; width: number; layout?: CardLayout; subtitle?: string;
+export const MangaCardTile = memo(function MangaCardTile({ mangaId, image, imageAlts, title, width, layout = "comfortable", subtitle, rank, topRight, onPress }: {
+  mangaId?: string; image?: string | null; imageAlts?: (string | null)[]; title: string; width: number; layout?: CardLayout; subtitle?: string;
   rank?: number; topRight?: ReactNode; onPress: () => void;
 }) {
   const list = layout === "list";
   return <View style={{ width }}>
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={[title, subtitle].filter(Boolean).join("، ")}
+    <Pressable onPress={onPress} onLongPress={() => openContentActions({ kind: "manga", id: mangaId, title, image })} accessibilityRole="button" accessibilityLabel={[title, subtitle].filter(Boolean).join("، ")}
       style={({ pressed }) => [list ? s.listCard : s.card, pressed && s.pressed]}>
       <View style={list ? s.listCoverWrap : undefined}>
         <MangaCover uri={image} alts={imageAlts} label={title} style={list ? s.listCover : s.cardCover} displayWidth={list ? 88 : width} />
@@ -97,7 +99,7 @@ export function MangaState({ icon, variant = "empty", title, message, primary, d
 }) {
   return <View style={s.state}>
     <View style={[s.stateIcon, dark && { borderColor: M.nightLine, backgroundColor: M.nightPanel }]}>
-      {variant === "loading" ? <ActivityIndicator color={dark ? M.nightAccent : M.accent} /> : <Ionicons name={icon} size={30} color={dark ? M.nightAccent : M.accent} />}
+      {variant === "loading" ? <LogoLoader color={dark ? M.nightAccent : M.accent} /> : <Ionicons name={icon} size={30} color={dark ? M.nightAccent : M.accent} />}
     </View>
     <Text style={[s.stateTitle, dark && { color: M.white }]}>{title}</Text>
     {message && <Text style={[s.stateMessage, dark && { color: M.nightMuted }]}>{message}</Text>}

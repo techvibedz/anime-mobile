@@ -1,3 +1,4 @@
+import { useVisibleItems, animeTarget } from "../../lib/contentFilter";
 import { useState, useCallback, memo } from "react";
 import { GlassIconButton } from "../../components/ScreenChrome";
 import { noteScrollActivity } from "../../lib/scrollIdle";
@@ -6,9 +7,9 @@ import {
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -76,6 +77,7 @@ export default function MyListScreen() {
   const visible = filter === "all" ? favorites : favorites.filter((f) => f.list === filter);
   const showingCompleted = filter === "completed";
   const data: (FavoriteAnime | CompletedEntry)[] = showingCompleted ? completed : visible;
+  const visibleCards = useVisibleItems(data, animeTarget);
   // The status pill only earns its place when it tells cards apart.
   const showStatus = filter === "all" && watchingCount > 0 && plannedCount > 0;
 
@@ -142,7 +144,7 @@ export default function MyListScreen() {
       ) : (
         <FlatList<FavoriteAnime | CompletedEntry> onScroll={noteScrollActivity} scrollEventThrottle={32}
           key={`${cards.layout}-${cards.columns}-${showingCompleted ? "done" : "list"}`}
-          data={data}
+          data={visibleCards}
           numColumns={cards.columns}
           keyExtractor={(item) => ("key" in item ? `done:${item.key}` : item.href)}
           showsVerticalScrollIndicator={false}
@@ -154,7 +156,7 @@ export default function MyListScreen() {
           contentContainerStyle={{ padding: PAD, paddingBottom: insets.bottom + 100, rowGap: GAP }}
           columnWrapperStyle={cards.columnWrapperStyle}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}
@@ -192,7 +194,6 @@ const MyListCard = memo(function MyListCard({
       title={item.title}
       onPress={() => router.push(`/anime/${encodeURIComponent(item.href)}`)}
       onPressIn={() => warmAnimeDetail(item.href)}
-      onLongPress={() => onRemove(item.href)}
       width={width}
       layout={layout}
 
@@ -230,7 +231,7 @@ const CompletedCard = memo(function CompletedCard({ item, width, layout }: {
       onPressIn={() => warmAnimeDetail(item.href)}
       width={width}
       layout={layout}
-      recyclingKey={`done:${item.key}`}
+      identity={{ title: item.title, href: item.href }} recyclingKey={`done:${item.key}`}
       titleLines={2}
       bottomLeft={<MalCardBadge title={item.title} style={INLINE_POSTER_BADGE} />}
       bottomRight={<CompletionBadge hrefs={[item.href]} titles={[item.title]} style={INLINE_POSTER_BADGE} />}

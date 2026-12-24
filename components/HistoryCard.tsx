@@ -1,3 +1,6 @@
+import { DubBadge, isDubbedHref } from "./PosterCard";
+import { useSuppressed } from "../lib/contentFilter";
+import { openContentActions } from "../components/ContentActionSheet";
 // One anime in the watch history — the last episode reached, completion,
 // progress and episode count, with a per-anime delete. Shared by the profile
 // section and the full history screen.
@@ -36,6 +39,8 @@ export const HistoryCard = memo(function HistoryCard({
   group: AnimeHistoryGroup;
   onDelete: (group: AnimeHistoryGroup) => void;
 }) {
+  const target = { title: group.animeTitle, image: group.image, href: group.animeHref };
+  if (useSuppressed(target)) return null;
   const pct = progressPercent(group.last);
   const done = isCompleted(group.last);
   const showBar = done || pct > 0;
@@ -57,11 +62,12 @@ export const HistoryCard = memo(function HistoryCard({
 
   return (
     <Pressable
-      onPress={() => openLastEpisode(group)}
+      onLongPress={() => openContentActions(target)} onPress={() => openLastEpisode(group)}
       accessibilityRole="button"
       accessibilityLabel={group.animeTitle}
       style={({ pressed }) => [s.card, pressed && s.cardPressed]}
     >
+      <View>
       {group.image ? (
         <Image
           source={{ uri: group.image }}
@@ -77,6 +83,9 @@ export const HistoryCard = memo(function HistoryCard({
         </View>
       )}
 
+      {(isDubbedHref(group.animeHref) || isDubbedHref(group.last.episodeHref)) &&
+        <View style={{ position: "absolute", top: 4, left: 4 }}><DubBadge /></View>}
+      </View>
       <View style={s.body}>
         <Text style={s.title} numberOfLines={2}>{group.animeTitle}</Text>
         {reached ? (

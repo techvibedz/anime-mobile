@@ -1,3 +1,5 @@
+import { openContentActions } from "../components/ContentActionSheet";
+import { useVisibleItems, newsTarget } from "../lib/contentFilter";
 // Anime News — an infinitely-scrolling, 100% SFW feed of the LATEST MAL news
 // (global index, newest-first). Brand safety is enforced in lib/news.ts
 // (headline keyword guard + AniList adult-subject check); this screen only
@@ -6,7 +8,9 @@
 // a card opens the full article in-app (app/news/[id].tsx).
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { View, Text, Pressable, FlatList, RefreshControl, ActivityIndicator, StyleSheet, Alert } from "react-native";
+import { View, Text, Pressable, FlatList, StyleSheet, Alert } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -168,16 +172,17 @@ export default function NewsScreen() {
     router.push(`/news/${n.id}`);
   }, []);
 
+  const visible = useVisibleItems(items ?? [], newsTarget);
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
       <Aurora />
       <ScreenHeader title={t.newsTitle} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
-          data={items}
+          data={visible}
           keyExtractor={(item) => String(item.id)}
           showsVerticalScrollIndicator={false}
           removeClippedSubviews
@@ -189,11 +194,11 @@ export default function NewsScreen() {
           contentContainerStyle={{ paddingHorizontal: S.paddingContent, paddingBottom: insets.bottom + 24 }}
           ListHeaderComponent={<Text style={s.intro}>{t.newsSub}</Text>}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}
           ListFooterComponent={
-            loadingMore ? <View style={s.footer}><ActivityIndicator color={C.accent} /></View> : null
+            loadingMore ? <View style={s.footer}><LogoLoader color={C.accent} /></View> : null
           }
           renderItem={({ item }) => <NewsCard item={item} onPress={openArticle} onHide={admin ? askHide : undefined} />}
         />
@@ -210,7 +215,7 @@ function NewsCard({ item, onPress, onHide }: { item: NewsItem; onPress: (n: News
   return (
     <Pressable
       onPress={() => onPress(item)}
-      onLongPress={onHide ? () => onHide(item) : undefined}
+      onLongPress={() => openContentActions(newsTarget(item))}
       style={({ pressed }) => [s.card, pressed && s.cardPressed]}
     >
       {item.image ? (

@@ -1,3 +1,4 @@
+import { useVisibleItems, animeTarget } from "../../lib/contentFilter";
 // Full grid for a source-direct home rail ("this season" / "movies"). Reads the
 // source's own listing (lib/sourceRails) — one cheap GET, cached 12h — and shows
 // the whole list. Each card carries its real source URL, so tapping opens the
@@ -6,8 +7,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  View, Text, FlatList, RefreshControl, ActivityIndicator, StyleSheet,
+  View,
+  Text,
+  FlatList,
+  StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LogoLoader } from "../../components/LogoLoader";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getRail, type RailItem, type RailKind } from "../../lib/sourceRails";
@@ -60,6 +66,7 @@ export default function PopularScreen() {
   // every render, so CatalogCard's memo never hit and every mounted card
   // re-rendered on any parent state change (online status, refresh, resize).
   const data = useMemo(() => (items ?? []).map(toCard), [items]);
+  const visibleCards = useVisibleItems(data, animeTarget);
   const renderItem = useCallback(
     ({ item }: { item: CatalogCardData }) => (
       <CatalogCard
@@ -86,11 +93,11 @@ export default function PopularScreen() {
       <ScreenHeader title={heading} right={<CardLayoutControl layout={cards.layout} onChange={cards.setLayout} />} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
           key={`${cards.layout}-${cards.columns}`}
-          data={data}
+          data={visibleCards}
           numColumns={cards.columns}
           keyExtractor={(item) => String(item.id)}
           showsVerticalScrollIndicator={false}
@@ -102,7 +109,7 @@ export default function PopularScreen() {
           contentContainerStyle={{ paddingHorizontal: PAD, paddingBottom: insets.bottom + 24, paddingTop: 4, rowGap: GAP }}
           columnWrapperStyle={cards.columnWrapperStyle}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
           ListHeaderComponent={listHeader}
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}

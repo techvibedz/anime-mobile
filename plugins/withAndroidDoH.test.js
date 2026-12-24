@@ -4,6 +4,8 @@ const plugin = require("./withAndroidDoH");
 const dns = plugin.KOTLIN_SOURCE("com.anime.mobile");
 const proxy = plugin.PROXY_KOTLIN_SOURCE("com.anime.mobile");
 
+assert.ok(dns.includes('agents.size > 1 && agents.all { it == agents.first() }'));
+assert.ok(dns.includes('request.newBuilder().header("User-Agent", agents.first()).build()'));
 assert.match(dns, /data class CacheEntry/);
 assert.match(dns, /expiresAt/);
 assert.match(dns, /1\.1\.1\.1\/dns-query/);

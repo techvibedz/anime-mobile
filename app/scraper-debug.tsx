@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { View, Text, Pressable, ScrollView, TextInput, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, Pressable, ScrollView, TextInput, StyleSheet } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
@@ -176,7 +177,7 @@ export default function ScraperDebug() {
             onPress={runA3rb}
             disabled={a3rbStatus === "running"}
           >
-            {a3rbStatus === "running" ? <ActivityIndicator color={C.textOnAccent} /> : <Text style={ss.btnText}>Run anime3rb test</Text>}
+            {a3rbStatus === "running" ? <LogoLoader color={C.textOnAccent} /> : <Text style={ss.btnText}>Run anime3rb test</Text>}
           </Pressable>
           {!!a3rbResult && <Text style={[ss.result, a3rbStatus === "err" && { color: "#ff6b6b" }, a3rbStatus === "ok" && { color: "#51cf66" }]}>{a3rbResult}</Text>}
         </View>
@@ -190,7 +191,7 @@ export default function ScraperDebug() {
             onPress={runHome}
             disabled={homeStatus === "running"}
           >
-            {homeStatus === "running" ? <ActivityIndicator color={C.textOnAccent} /> : <Text style={ss.btnText}>Run home scrape</Text>}
+            {homeStatus === "running" ? <LogoLoader color={C.textOnAccent} /> : <Text style={ss.btnText}>Run home scrape</Text>}
           </Pressable>
           {homeMs !== null && <Text style={ss.meta}>{homeMs} ms · {homeStatus.toUpperCase()}</Text>}
           {!!homeResult && <Text style={[ss.result, homeStatus === "err" && { color: "#ff6b6b" }]}>{homeResult}</Text>}
@@ -214,7 +215,7 @@ export default function ScraperDebug() {
             onPress={runVideo}
             disabled={videoStatus === "running"}
           >
-            {videoStatus === "running" ? <ActivityIndicator color={C.textOnAccent} /> : <Text style={ss.btnText}>Extract video URL</Text>}
+            {videoStatus === "running" ? <LogoLoader color={C.textOnAccent} /> : <Text style={ss.btnText}>Extract video URL</Text>}
           </Pressable>
           {videoMs !== null && <Text style={ss.meta}>{videoMs} ms · {videoStatus.toUpperCase()}</Text>}
           {!!videoResult && <Text style={[ss.result, videoStatus === "err" && { color: "#ff6b6b" }]}>{videoResult}</Text>}

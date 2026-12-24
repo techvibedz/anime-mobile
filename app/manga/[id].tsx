@@ -1,3 +1,5 @@
+import { useSuppressed } from "../../lib/contentFilter";
+import { openContentActions } from "../../components/ContentActionSheet";
 // Manga detail — paper cover header, read-progress signal, collapsible
 // synopsis, and a persistent bottom action bar (read/continue + library) over
 // the fully virtualized chapter list. Chapters are the FlatList data; everything
@@ -20,6 +22,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { LoaderOverlay } from "../../components/LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -193,6 +196,8 @@ export default function MangaDetailScreen() {
     await toggleMangaLibrary(detail);
   }, [detail]);
 
+  const target = { kind: "manga" as const, id: detail?.id, title: detail?.title ?? titleParam, image: detail?.cover ?? coverParam };
+  const hidden = useSuppressed(target);
   if (!decoded) {
     return (
       <View style={s.root}>
@@ -236,7 +241,7 @@ export default function MangaDetailScreen() {
   ) : (
     <View>
       <View style={s.headRow}>
-        <MangaCover uri={coverUrl} label={detail?.title ?? titleParam} style={s.coverPlate} />
+        <Pressable onLongPress={() => openContentActions(target)}>{!hidden && <MangaCover uri={coverUrl} label={detail?.title ?? titleParam} style={s.coverPlate} />}</Pressable>
 
         <View style={s.headInfo}>
           <Text style={s.eyebrow}>MANGA / STORY</Text>
@@ -449,7 +454,7 @@ export default function MangaDetailScreen() {
 
 function HeaderSkeleton() {
   return <View>
-    <View style={s.headRow}><MangaSkeleton style={s.skeletonCover} /><View style={s.headInfo}>
+    <View style={s.headRow}><View><MangaSkeleton style={s.skeletonCover} /><LoaderOverlay /></View><View style={s.headInfo}>
       <MangaSkeleton style={{ width: "80%", height: 26, marginBottom: 12 }} />
       <MangaSkeleton style={{ width: "60%", height: 18, marginBottom: 12 }} />
       <MangaSkeleton style={{ width: "90%", height: 18 }} />

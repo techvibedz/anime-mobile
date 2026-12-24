@@ -154,6 +154,16 @@ class PantoufaDohOkHttpClientFactory : OkHttpClientFactory {
     override fun createNewNetworkModuleClient(): OkHttpClient {
         return OkHttpClientProvider.createClientBuilder()
             .dns(PantoufaDohDns())
+            // Media3 adds its user agent after applying expo-video's headers.
+            // A signed stream must see the same single value as the resolver.
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val agents = request.headers("User-Agent")
+                val normalized = if (agents.size > 1 && agents.all { it == agents.first() }) {
+                    request.newBuilder().header("User-Agent", agents.first()).build()
+                } else request
+                chain.proceed(normalized)
+            }
             .build()
     }
 }

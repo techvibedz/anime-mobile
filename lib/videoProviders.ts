@@ -429,24 +429,45 @@ export function videoPlaybackHeaders(videoUrl: string, iframeUrl: string, provid
 }
 
 type MediaProbeFetch = (
-  url: string,
-  init: { headers: Record<string, string>; signal: AbortSignal },
-) => Promise<{ ok: boolean; status: number }>;
+  url: string, init: { headers: Record<string, string>; signal: AbortSignal },
+) => Promise<{ ok: boolean; status: number; headers?: { get(name: string): string | null };
+  url?: string; text?(): Promise<string> }>;
 
+// Check playlists as the player does. A 200 on the master alone can hide a
+// deleted rendition, a login page or an edge that refuses segment requests.
 export async function probeMediaUrl(
   url: string,
   headers: Record<string, string>,
   fetcher: MediaProbeFetch = fetch,
   timeoutMs = 8000,
+  type?: string,
 ): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = controller.signal;
+  const isMedia = (res: Awaited<ReturnType<MediaProbeFetch>>) =>
+    res.ok && !/text\/html|application\/(?:json|xhtml)/i.test(res.headers?.get("content-type") || "");
   try {
-    const response = await fetcher(url, {
-      signal: controller.signal,
-      headers: { ...headers, Range: "bytes=0-1" },
-    });
-    return response.ok || response.status === 206;
+    const hls = type === "hls" || /\.m3u8(?:[?#]|$)/i.test(url);
+    if (hls) {
+      for (let depth = 0; depth < 3; depth++) {
+        const res = await fetcher(url, { headers, signal });
+        if (!isMedia(res) || !res.text || Number(res.headers?.get("content-length")) > 2_000_000) return false;
+        const playlist = (await res.text()).trim();
+        if (!playlist.startsWith("#EXTM3U")) return false;
+        const first = playlist.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("#"));
+        if (!first) return false;
+        const next = new URL(first, res.url || url);
+        if (!/^https?:$/.test(next.protocol) || next.username || next.password ||
+            (url.startsWith("https:") && next.protocol !== "https:")) return false;
+        url = next.href;
+        if (playlist.includes("#EXTINF:")) break;
+        if (depth === 2 || !playlist.includes("#EXT-X-STREAM-INF:")) return false;
+      }
+    }
+    const res = await fetcher(url, { headers: { ...headers, Range: hls ? "bytes=0-511" : "bytes=0-1" }, signal });
+    return isMedia(res) && (res.status === 200 || res.status === 206)
+      && res.headers?.get("content-length") !== "0";
   } catch {
     return false;
   } finally {

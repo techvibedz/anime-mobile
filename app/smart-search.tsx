@@ -1,10 +1,10 @@
+import { useVisibleItems, animeTarget } from "../lib/contentFilter";
 // Smart (AI) search — its own screen, separate from the normal title search.
 // The user describes what they feel like watching (any dialect); the
 // companion edge function turns it into real titles, resolved via AniList.
 
 import { useCallback, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   Keyboard,
   Pressable,
@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -127,7 +128,7 @@ export default function SmartSearchScreen() {
           accessibilityLabel={t.smartSearchRun}
         >
           {state === "loading"
-            ? <ActivityIndicator size="small" color={C.textOnAccent} />
+            ? <LogoLoader size="small" color={C.textOnAccent} />
             : <Ionicons name="sparkles" size={16} color={C.textOnAccent} />}
           <Text style={ss.runText}>{state === "loading" ? t.aiSearchThinking : t.smartSearchRun}</Text>
         </Pressable>
@@ -170,12 +171,13 @@ export default function SmartSearchScreen() {
     </View>
   );
 
+  const visibleCards = useVisibleItems(state === "done" ? items : [], animeTarget);
   return (
     <View style={[ss.root, { paddingTop: insets.top }]}>
       <Aurora />
       <ScreenHeader title={t.aiSearchTitle} />
       <FlatList
-        data={state === "done" ? items : []}
+        data={visibleCards}
         keyExtractor={(it) => String(it.anilistId)}
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={header}
@@ -194,7 +196,7 @@ export default function SmartSearchScreen() {
                   accessibilityLabel={t.aiSearchMore}
                 >
                   {more === "loading"
-                    ? <ActivityIndicator size="small" color={C.accent} />
+                    ? <LogoLoader size="small" color={C.accent} />
                     : <Ionicons name={more === "error" ? "refresh" : "sparkles-outline"} size={16} color={C.accent} />}
                   <Text style={ss.moreText}>
                     {more === "loading" ? t.aiSearchMoreLoading : more === "error" ? t.retry : t.aiSearchMore}

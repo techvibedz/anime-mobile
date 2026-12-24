@@ -656,6 +656,12 @@ type EpisodesPayload = {
 };
 
 async function fetchEpisodesFresh(animeUrl: string, priority = false): Promise<EpisodesPayload> {
+  if (animeUrl.startsWith("https://www.stardima.com/")) {
+    const { dubDetail } = require("./stardima") as typeof import("./stardima");
+    const payload = { success: true, data: await dubDetail(animeUrl) };
+    void writeCache(DETAIL_CACHE_PREFIX + animeUrl, payload);
+    return payload;
+  }
   // anime3rb anime pages aren't witanime/anime4up shaped, so they're scraped
   // via the static title-page parser instead of the WebView episode scraper.
   // This lets anime that live ONLY on anime3rb (surfaced by search) open as a
@@ -812,6 +818,7 @@ export async function fetchEpisodes(animeUrl: string, onUpdated?: (p: EpisodesPa
       .catch(() => {});
     return clean(cached);
   }
+  if (animeUrl.startsWith("https://www.stardima.com/")) return fetchEpisodesFreshOnce(animeUrl, priority);
   // 2) Shared cache supplies the first paint; an open detail page still
   //    revalidates, since new episodes can arrive within the cloud's 6h TTL.
   const cloud = await withTimeout(readCloudMetadata<EpisodesPayload>(animeUrl), 2500, null).catch(() => null);
@@ -1530,6 +1537,7 @@ type VideoServersPayload = {
 };
 
 export async function fetchVideoServers(episodeUrl: string, url4up?: string, force = false): Promise<VideoServersPayload> {
+  if (episodeUrl.startsWith("https://www.stardima.com/")) return fetchCompleteVideoServers({ episodeUrl, force });
   // anime4up's rotating *.shop mirror links → canonical host, so the source is
   // recognized (a mirror URL used to be treated as witanime: wrong label, and
   // a 60s WebView fallback instead of the ~1s direct parse).
@@ -1726,15 +1734,28 @@ export type CompleteVideoServersOptions = {
   onCandidates?: (payload: VideoServersPayload) => void;
 };
 
+// The same mirror can arrive via streaming discovery, the primary page and
+// the final merge. Share both successful and failed attempts within one lookup.
+type MirrorChecks = Map<string, Promise<string | null>>;
+
 async function resolveDirectServerList(
   servers: readonly (VideoServer & { source?: string })[],
   timeoutMs: number,
   fresh: boolean,
   onUpdate?: (servers: (VideoServer & { source?: string; videoUrl: string })[]) => void,
+  checks: MirrorChecks = new Map(),
 ): Promise<(VideoServer & { source?: string; videoUrl: string })[]> {
   return validateDirectServers(
     servers,
-    (server) => resolveDirectServerUrl(server, timeoutMs, fresh),
+    (server) => {
+      const key = server.provider + "|" + server.iframeUrl;
+      let attempt = checks.get(key);
+      if (!attempt) {
+        attempt = resolveDirectServerUrl(server, timeoutMs, fresh).catch(() => null);
+        checks.set(key, attempt);
+      }
+      return attempt;
+    },
     onUpdate,
   );
 }
@@ -1743,16 +1764,22 @@ async function resolveDirectServerUrl(
   server: VideoServer,
   timeoutMs: number,
   fresh: boolean,
+  dubbed = false,
 ): Promise<string | null> {
   const result = await withTimeout(
-    resolveVideo(server.iframeUrl, server.provider, { priority: false, fresh }),
+    dubbed ? resolveVideoFresh(server.iframeUrl, server.provider, false, true)
+      : resolveVideo(server.iframeUrl, server.provider, { priority: false, fresh }),
     timeoutMs,
     { success: false } as ResolveVideoResult,
   );
   const videoUrl = result.success ? result.data?.videoUrl || null : null;
   if (!videoUrl) return null;
   const headers = videoPlaybackHeaders(videoUrl, server.iframeUrl, server.provider);
-  const reachable = await probeMediaUrl(videoUrl, headers);
+  // expo/fetch streams the body. Stop as soon as the response is known,
+  // including hosts that ignore Range and start sending the entire movie.
+  const streamFetch = (require("expo/fetch") as typeof import("expo/fetch")).fetch;
+  const reachable = await probeMediaUrl(videoUrl, headers, streamFetch, 8000,
+    videoContentType(videoUrl, server.provider));
   if (!reachable) {
     recordUnresponsive(server.iframeUrl);
     return null;
@@ -1768,6 +1795,10 @@ async function resolveDirectServerUrl(
 /** Discover every applicable source concurrently and return one complete,
  * bounded list. A source failure is isolated; successful siblings survive. */
 export function fetchCompleteVideoServers(rawOptions: CompleteVideoServersOptions): Promise<VideoServersPayload> {
+  if (rawOptions.episodeUrl.startsWith("https://www.stardima.com/")) {
+    const { dubServers } = require("./stardima") as typeof import("./stardima");
+    return dubServers(rawOptions, server => resolveDirectServerUrl(server, 12000, !!rawOptions.force, true));
+  }
   // History, notifications and older caches can still hold anime4up *.shop
   // mirror links: canonicalize every input URL before any source decision.
   const options: CompleteVideoServersOptions = {
@@ -1899,13 +1930,14 @@ export function fetchCompleteVideoServers(rawOptions: CompleteVideoServersOption
     const initialTitle = (options.animeTitle || "").trim()
       || titleFromSlug(options.animeHref || "")
       || titleFromSlug(episodeUrl);
+    const checks: MirrorChecks = new Map();
     const warming = new Set<string>();
     const warm = (payload: VideoServersPayload) => {
       const servers = selectWarmupServers(payload.data.servers).filter((server) => !warming.has(server.iframeUrl));
       servers.forEach((server) => warming.add(server.iframeUrl));
       if (servers.length) void resolveDirectServerList(servers, 25_000, !!options.force, (playable) => {
         broadcast("partial", { ...payload, data: { ...payload.data, servers: playable, serverCount: playable.length } });
-      }).catch(() => {});
+      }, checks).catch(() => {});
     };
     let witPromise = initialTitle || options.animeHref ? loadWit(initialTitle) : null;
     let up4Promise = initialTitle || options.url4up ? loadUp4(initialTitle) : null;
@@ -2039,9 +2071,7 @@ export function fetchCompleteVideoServers(rawOptions: CompleteVideoServersOption
       });
     };
 
-    // Warm the best three native candidates immediately, including their
-    // hidden extractor fallback. Limiting this to three leaves one WebView
-    // slot available for cross-source discovery instead of saturating the pool.
+    // Warm native candidates without tying up the hidden scraper.
     if (primary) warm(primary);
     const remaining = Math.max(0, discoveryDeadline - Date.now());
     const [up4, a3rb, wit, mal] = await Promise.all([
@@ -2069,6 +2099,7 @@ export function fetchCompleteVideoServers(rawOptions: CompleteVideoServersOption
       25_000,
       false,
       (playable) => emit(playable, metadata),
+      checks,
     );
     // A fallback can finish during media resolution, after the lookup cutoff.
     // Uploads proven deleted during validation never reach the picker.
@@ -2422,7 +2453,7 @@ export type ResolveVideoResult = {
 
 export type ResolveVideoOptions = boolean | { priority?: boolean; fresh?: boolean };
 
-async function resolveVideoFresh(iframeUrl: string, provider: string, priority: boolean): Promise<ResolveVideoResult> {
+async function resolveVideoFresh(iframeUrl: string, provider: string, priority: boolean, nativeOnly = false): Promise<ResolveVideoResult> {
   const success = (result: { url: string; type: string; subtitles?: MediaSubtitle[] } | null): ResolveVideoResult | null =>
     result && validateMediaUrl(result.url, provider)
       ? { success: true, data: { videoUrl: result.url, type: result.type, subtitles: result.subtitles } }
@@ -2524,7 +2555,7 @@ async function resolveVideoFresh(iframeUrl: string, provider: string, priority: 
     const resolved = success(r);
     if (resolved) return resolved;
   }
-  if (policy.resolution === "direct") return { success: false, error: `Could not extract ${provider} video URL` };
+  if (nativeOnly || policy.resolution === "direct") return { success: false, error: `Could not extract ${provider} video URL` };
   // A deleted upload must fail in a second, not after the 40s WebView scrape —
   // that wait was most of the "server stuck loading" reports in device logs.
   // Providers with a direct extractor already fetched the page above (and

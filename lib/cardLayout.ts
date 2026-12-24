@@ -10,6 +10,7 @@ export type CardLayoutScope =
   | "mylist"
   | "upcoming"
   | "seasons"
+  | "dubbed"
   | "popular"
   | "see-all"
   | "related"

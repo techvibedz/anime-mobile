@@ -1,13 +1,15 @@
+import { useVisibleItems } from "../../lib/contentFilter";
+import { openContentActions } from "../../components/ContentActionSheet";
 import { useCallback, useEffect, useState } from "react";
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
-  ActivityIndicator,
-  RefreshControl,
   Pressable,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -94,6 +96,7 @@ export default function UserDetailScreen() {
 
   const [days, setDays] = useState<DailyRow[]>([]);
   const [history, setHistory] = useState<AdminWatchEntry[]>([]);
+  const visibleHistory = useVisibleItems(history, e => ({ title: e.animeTitle, image: e.image }));
   const [loaded, setLoaded] = useState(false);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyError, setHistoryError] = useState(false);
@@ -176,7 +179,7 @@ export default function UserDetailScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 40 }}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} />
+          <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} />
         }
       >
         {/* Profile header */}
@@ -222,7 +225,7 @@ export default function UserDetailScreen() {
           disabled={chatOpening}
         >
           {chatOpening ? (
-            <ActivityIndicator size="small" color={C.textOnAccent} />
+            <LogoLoader size="small" color={C.textOnAccent} />
           ) : (
             <Ionicons name="chatbubbles-outline" size={18} color={C.textOnAccent} />
           )}
@@ -256,7 +259,7 @@ export default function UserDetailScreen() {
           <View style={s.tabContent}>
             {!loaded ? (
               <View style={s.loadingWrap}>
-                <ActivityIndicator size="large" color={C.accent} />
+                <LogoLoader size="large" color={C.accent} />
               </View>
             ) : days.length === 0 ? (
               <View style={s.emptyWrap}>
@@ -294,7 +297,7 @@ export default function UserDetailScreen() {
           <View style={s.tabContent}>
             {!historyLoaded ? (
               <View style={s.historyLoading}>
-                <ActivityIndicator size="large" color={C.accent} />
+                <LogoLoader size="large" color={C.accent} />
               </View>
             ) : historyError ? (
               <View style={s.emptyWrap}>
@@ -316,12 +319,12 @@ export default function UserDetailScreen() {
               </View>
             ) : (
               <View style={s.historyList}>
-                {history.map((entry) => {
+                {visibleHistory.map((entry) => {
                   const percent = Math.round(entry.progress * 100);
                   return (
                     <Pressable
                       key={entry.episodeHref}
-                      disabled={!entry.animeTitle}
+                      onLongPress={() => openContentActions({ title: entry.animeTitle, image: entry.image })} disabled={!entry.animeTitle}
                       accessibilityRole="button"
                       accessibilityLabel={entry.animeTitle}
                       accessibilityHint="يفتح صفحة البحث"

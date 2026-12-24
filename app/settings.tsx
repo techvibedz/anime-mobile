@@ -1,3 +1,4 @@
+import { hiddenKind } from "../lib/contentIdentity";
 import { useCallback, useState } from "react";
 import {
   View,
@@ -7,8 +8,8 @@ import {
   StyleSheet,
   Switch,
   Alert,
-  ActivityIndicator,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { useFocusEffect, router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -331,7 +332,7 @@ export default function SettingsScreen() {
                 title={t.settingsTestNotif}
                 desc={testing ? t.testNotifSending : t.settingsTestNotifDesc}
                 onPress={onSendTest}
-                right={testing ? <ActivityIndicator size="small" color={C.accent} /> : undefined}
+                right={testing ? <LogoLoader size="small" color={C.accent} /> : undefined}
               />
             </>
           )}
@@ -441,7 +442,7 @@ export default function SettingsScreen() {
             title={t.settingsCheckUpdate}
             desc={`${t.settingsVersion} ${version}`}
             onPress={onCheckUpdate}
-            right={checking ? <ActivityIndicator size="small" color={C.accent} /> : undefined}
+            right={checking ? <LogoLoader size="small" color={C.accent} /> : undefined}
           />
         </View>
 
@@ -468,7 +469,7 @@ export default function SettingsScreen() {
                 title={t.adminCheckOta}
                 desc={t.adminCheckOtaDesc}
                 onPress={onAdminCheckOta}
-                right={adminChecking ? <ActivityIndicator size="small" color={C.accent} /> : undefined}
+                right={adminChecking ? <LogoLoader size="small" color={C.accent} /> : undefined}
               />
               <Divider />
               <ActionRow
@@ -643,9 +644,9 @@ function ContentSection() {
       <Divider />
       <View style={s.row}>
         <View style={s.rowText}>
-          <Text style={s.rowTitle}>الأنمي المخفي ({hidden.length})</Text>
+          <Text style={s.rowTitle}>المحتوى المخفي ({hidden.length})</Text>
           <Text style={s.rowDesc}>
-            {hidden.length ? "اضغط على أنمي لإظهاره من جديد" : "اضغط مطولاً على أي ملصق ثم اختر «إخفاء هذا الأنمي»"}
+            {hidden.length ? "اضغط على عنوان لإظهاره من جديد" : "اضغط مطولاً على الملصق أو الخبر ثم اختر الإخفاء"}
           </Text>
         </View>
         <RowIcon icon="eye-off-outline" tint={C.gold} />
@@ -657,10 +658,10 @@ function ContentSection() {
             icon="eye-outline"
             tint={C.textMuted}
             title={h.title}
-            desc="مخفي من حسابك"
+            desc={{ anime: "أنمي", manga: "مانجا", news: "خبر" }[hiddenKind(h.key)]}
             right={<Text style={[s.rowDesc, { color: C.accent }]}>إظهار</Text>}
             onPress={() =>
-              Alert.alert("إظهار الأنمي؟", h.title, [
+              Alert.alert("إظهار هذا المحتوى؟", h.title, [
                 { text: "إلغاء", style: "cancel" },
                 { text: "إظهار", onPress: () => void unhideAnimeForMe(h.key) },
               ])

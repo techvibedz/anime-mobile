@@ -9,6 +9,7 @@ import { isAnime4upHost } from "./scraper/up4Mirror";
  * player's internal /watch/stream-* routes are not episodes. */
 export function isEpisodeUrl(href: string): boolean {
   if (!href) return false;
+  if (/^https:\/\/www\.stardima\.com\/(?:tvshow\/[\w-]+\/play\/\d+|play\/[\w-]+)\/?$/.test(href)) return true;
   let path = href;
   try { path = new URL(href).pathname; } catch {}
   return /\/episode\//i.test(path) ||
@@ -30,6 +31,9 @@ function encodeUrl(raw: string): string {
 export function toAnimeUrl(href: string): string | null {
   if (!href) return null;
   if (isAnimeDetailUrl(href)) return href;
+  if (href.startsWith("https://www.stardima.com/") && isEpisodeUrl(href)) {
+    return href.replace(/(\/tvshow\/[\w-]+)\/play\/\d+\/?$/, "$1").replace(".com/play/", ".com/movie/");
+  }
   let decoded = href;
   try { decoded = decodeURIComponent(href); } catch {}
 
@@ -62,6 +66,7 @@ export function isAnimeDetailUrl(href: string): boolean {
   try {
     const url = new URL(href);
     const path = url.pathname;
+    if (url.hostname === "www.stardima.com") return /^\/(?:tvshow|movie)\/[\w-]+\/?$/.test(path);
     if (/\/episode\//i.test(path) || /\/watch\//i.test(path)) return false;
     return /\/anime\//i.test(path) || /\/movie\//i.test(path) ||
       (/anime3rb\.com$/i.test(url.hostname) && /\/titles\//i.test(path));

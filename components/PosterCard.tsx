@@ -16,7 +16,8 @@
 // AA, RTL right-aligned Arabic title (Cairo). One vocabulary, one feel.
 
 import { memo, useState, type ReactNode } from "react";
-import { View, Text, Pressable, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, StyleSheet } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
@@ -24,7 +25,7 @@ import { C, R, TAr, ABSOLUTE_FILL } from "../lib/theme";
 import { posterUrl } from "../lib/img";
 import { t } from "../lib/i18n";
 import type { CardLayout } from "../lib/cardLayout";
-import { useContentState } from "../lib/contentFilter";
+import { useSuppressed, useContentState } from "../lib/contentFilter";
 import { openContentActions } from "./ContentActionSheet";
 
 export const INLINE_POSTER_BADGE = { position: "relative" as const, top: 0, right: 0, bottom: 0, left: 0 };
@@ -33,6 +34,7 @@ export const INLINE_POSTER_BADGE = { position: "relative" as const, top: 0, righ
 export const GRID_TITLE_BAND = 48;
 
 export interface PosterCardProps {
+  identity?: import("../lib/contentIdentity").ContentTarget;
   image?: string | null;
   title: string;
   onPress: () => void;
@@ -70,7 +72,7 @@ export interface PosterCardProps {
 
 export const PosterCard = memo(function PosterCard({
   image,
-  title,
+  title, identity,
   onPress,
   onLongPress,
   width,
@@ -99,23 +101,23 @@ export const PosterCard = memo(function PosterCard({
   const plateWidth = row ? 84 : width;
   const sized = posterUrl(image, plateWidth);
   const uri = failedUri === sized ? image ?? undefined : sized;
-  // Content filter: personally/admin-hidden or Safe-mode-flagged art is
-  // blurred behind a label. Long-press (when the screen doesn't use it for
-  // something else) opens the hide / report sheet.
+  // Personal hides remove the card. Safe mode keeps its blurred cover.
   const cstate = useContentState(title);
   const covered = cstate !== "ok";
-  const openActions = () => openContentActions({ title, image, href: recyclingKey });
-  const handleLongPress = onLongPress ?? openActions;
-  // A hidden card opens the sheet (to unhide) instead of the anime.
-  const handlePress = cstate === "hidden" ? openActions : onPress;
+  const target = { href: recyclingKey, ...identity, title, image };
+  const hidden = useSuppressed(target);
+  if (hidden || cstate === "hidden") return null;
+  const handleLongPress = onLongPress ?? (() => openContentActions(target));
+  const handlePress = onPress;
   // List layout keeps a readable inline caption; grid layouts carry the title
   // ON the poster, so a grid cell is exactly one artwork and no caption can
   // ever add space between rows.
+  const dubbed = isDubbedHref(target.href);
   const caption = (
     <View style={s.listBody}>
       <Text style={s.title} numberOfLines={Math.min(titleLines, 2)} ellipsizeMode="tail">{title}</Text>
       {subtitle ? <Text style={s.subtitle} numberOfLines={1}>{subtitle}</Text> : null}
-      <View style={s.listMeta}>{topLeft}{topRight}{bottomLeft}{bottomRight}</View>
+      <View style={s.listMeta}>{dubbed && <DubBadge />}{topLeft}{topRight}{bottomLeft}{bottomRight}</View>
       {footer}
     </View>
   );
@@ -182,10 +184,10 @@ export const PosterCard = memo(function PosterCard({
         {/* Slot furniture — each corner pair shares one wrapping row so the
             pills can never overlap on narrow (3-column) cards; when both don't
             fit, the left one drops to its own line instead. */}
-        {!row && (newBadge || topLeft || topRight) ? (
+        {!row && (dubbed || newBadge || topLeft || topRight) ? (
           <View style={[s.slotRow, s.topRow]} pointerEvents="box-none">
             {topRight ? <View style={s.slot}>{topRight}</View> : null}
-            {newBadge ? (
+            {dubbed ? <View style={[s.slot, s.slotLeft]}><DubBadge /></View> : newBadge ? (
               <View style={[s.slot, s.slotLeft, s.newBadge]}>
                 <Text style={s.newBadgeText}>{t.newBadge}</Text>
               </View>
@@ -204,14 +206,14 @@ export const PosterCard = memo(function PosterCard({
 
         {covered && (
           <View style={s.coverOverlay} pointerEvents="none">
-            <Ionicons name={cstate === "hidden" ? "eye-off" : "alert-circle"} size={row ? 18 : 24} color="#fff" />
-            {!row ? <Text style={s.coverText}>{cstate === "hidden" ? "مخفي" : "+18 محتوى حساس"}</Text> : null}
+            <Ionicons name={"alert-circle"} size={row ? 18 : 24} color="#fff" />
+            {!row ? <Text style={s.coverText}>{"+18 محتوى حساس"}</Text> : null}
           </View>
         )}
 
         {loading && (
           <View style={s.loadingOverlay} pointerEvents="none">
-            <ActivityIndicator color="#fff" />
+            <LogoLoader color="#fff" />
           </View>
         )}
       </View>
@@ -224,6 +226,17 @@ export const PosterCard = memo(function PosterCard({
  * vocabulary stays consistent without each screen reinventing a pill. */
 
 /** Compact dark pill for a corner — used by type tags, source tags, etc. */
+export function isDubbedHref(href?: string | null) {
+  return !!href && /^https:\/\/www\.stardima\.com\/(?:tvshow|movie|play)\//i.test(href);
+}
+
+export function DubBadge() {
+  return <View style={s.dubBadge}>
+    <Ionicons name="mic" size={11} color={C.textOnAccent} />
+    <Text style={s.dubText}>مدبلج</Text>
+  </View>;
+}
+
 export function PosterPill({
   children,
   tint,
@@ -309,6 +322,8 @@ const s = StyleSheet.create({
   },
 
   // NEW badge — top-left reserved spot (clears the rank).
+  dubBadge: { backgroundColor: C.accent, flexDirection: "row-reverse", alignItems: "center", gap: 2, borderRadius: 7, paddingHorizontal: 5, paddingVertical: 1 },
+  dubText: { color: C.textOnAccent, fontFamily: "Cairo_700Bold", fontSize: 10, lineHeight: 17 },
   newBadge: {
     backgroundColor: C.ember,
     borderRadius: R.xs, paddingHorizontal: 7, paddingVertical: 3,

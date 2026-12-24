@@ -1,7 +1,8 @@
 // Pantoufa Wrapped — the user's anime year as a shareable story card.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Pressable, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { router, useFocusEffect } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
 import { Ionicons } from "@expo/vector-icons";
@@ -81,7 +82,7 @@ export default function WrappedScreen() {
 
       {!stats ? (
         <View style={ss.center}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.hint}>{t.wrappedLoading}</Text>
         </View>
       ) : stats.episodes === 0 ? (
@@ -96,13 +97,13 @@ export default function WrappedScreen() {
           <View style={ss.actions}>
             {imageShare && (
               <Pressable onPress={shareImage} style={[ss.btn, ss.btnPrimary]} disabled={!!busy} accessibilityRole="button">
-                {busy === "image" ? <ActivityIndicator size="small" color={C.textOnAccent} /> : <Ionicons name="image-outline" size={17} color={C.textOnAccent} />}
+                {busy === "image" ? <LogoLoader size="small" color={C.textOnAccent} /> : <Ionicons name="image-outline" size={17} color={C.textOnAccent} />}
                 <Text style={ss.btnPrimaryText}>{t.wrappedShareImage}</Text>
               </Pressable>
             )}
             <Pressable onPress={shareLink} style={[ss.btn, imageShare ? ss.btnGhost : ss.btnPrimary]} disabled={!!busy} accessibilityRole="button">
               {busy === "link" ? (
-                <ActivityIndicator size="small" color={imageShare ? C.text : C.textOnAccent} />
+                <LogoLoader size="small" color={imageShare ? C.text : C.textOnAccent} />
               ) : (
                 <Ionicons name="link-outline" size={17} color={imageShare ? C.text : C.textOnAccent} />
               )}

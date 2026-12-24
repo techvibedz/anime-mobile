@@ -1,10 +1,13 @@
+import { useSuppressed, newsTarget } from "../../lib/contentFilter";
+import { openContentActions } from "../../components/ContentActionSheet";
 // Anime News — article detail. The headline/snippet come from the list's
 // in-memory registry (already fetched + translated); the FULL body + inline
 // images are scraped from the MAL news page and translated on open
 // (fetchNewsArticle). No browser redirect — the article reads in-app, in Arabic.
 
 import { useEffect, useMemo, useState } from "react";
-import { View, Text, Pressable, ScrollView, StyleSheet, ActivityIndicator, Alert } from "react-native";
+import { View, Text, Pressable, ScrollView, StyleSheet, Alert } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { WebView } from "react-native-webview";
 import { router, useLocalSearchParams } from "expo-router";
@@ -74,7 +77,8 @@ export default function NewsDetailScreen() {
     </Pressable>
   );
 
-  if (!item) {
+  const hidden = useSuppressed(item ? newsTarget(item) : { title: "" });
+  if (!item || hidden) {
     return (
       <View style={[s.root, s.center, { paddingTop: insets.top }]}>
         <Aurora />
@@ -102,14 +106,14 @@ export default function NewsDetailScreen() {
         contentContainerStyle={{ paddingBottom: insets.bottom + 36 }}
       >
         {item.image ? (
-          <View style={s.hero}>
+          <Pressable style={s.hero} onLongPress={() => openContentActions(newsTarget(item))}>
             <Image source={{ uri: item.image }} style={StyleSheet.absoluteFill} contentFit="cover" transition={180} />
             <LinearGradient
               colors={["rgba(10,10,11,0.45)", "transparent", C.void]}
               locations={[0, 0.45, 1]}
               style={StyleSheet.absoluteFill}
             />
-          </View>
+          </Pressable>
         ) : (
           <View style={{ height: insets.top + 56 }} />
         )}
@@ -143,7 +147,7 @@ export default function NewsDetailScreen() {
             )
           ) : blocks === undefined ? (
             <View style={s.loadingRow}>
-              <ActivityIndicator color={C.accent} />
+              <LogoLoader color={C.accent} />
               <Text style={s.loadingText}>{t.loading}</Text>
             </View>
           ) : (

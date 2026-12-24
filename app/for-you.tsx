@@ -1,3 +1,5 @@
+import { useVisibleItems } from "../lib/contentFilter";
+import { openContentActions } from "../components/ContentActionSheet";
 // "مقترح لك حسب ذوقك" — taste-based recommendations.
 //
 // Built from what the user actually does: shows they finished or binged pull
@@ -7,15 +9,15 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Animated,
   FlatList,
   Pressable,
-  RefreshControl,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
+import { LogoLoader } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
@@ -77,6 +79,7 @@ export default function ForYouScreen() {
   const insets = useSafeAreaInsets();
   const [bundle, setBundle] = useState<TasteBundle | null>(null);
   const [view, setView] = useState<TasteView | null>(null);
+  const visibleCards = useVisibleItems(view?.ranked ?? [], i => i.media);
   const [filter, setFilter] = useState<TasteFilter>("all");
   const [phase, setPhase] = useState<TastePhase | null>("reading");
   const [empty, setEmpty] = useState(false);
@@ -167,7 +170,7 @@ export default function ForYouScreen() {
       </RtlRow>
       {phase && bundle && (
         <View style={ss.updating}>
-          <ActivityIndicator size="small" color={C.accent} />
+          <LogoLoader size="small" color={C.accent} />
           <Text style={ss.updatingText}>{t.tasteUpdating}</Text>
         </View>
       )}
@@ -188,7 +191,7 @@ export default function ForYouScreen() {
 
       {!bundle && phase ? (
         <View style={ss.center}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.phaseText}>{t.tastePhase(phase)}</Text>
           <Text style={ss.phaseHint}>{t.tasteFirstRunHint}</Text>
         </View>
@@ -203,7 +206,7 @@ export default function ForYouScreen() {
         </View>
       ) : (
         <FlatList
-          data={view?.ranked ?? []}
+          data={visibleCards}
           keyExtractor={(item) => String(item.media.id)}
           renderItem={renderItem}
           ListHeaderComponent={header}
@@ -213,7 +216,7 @@ export default function ForYouScreen() {
           maxToRenderPerBatch={6}
           windowSize={7}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
         />
       )}
@@ -309,7 +312,7 @@ const RecRow = memo(function RecRow({ item, onHide }: { item: ScoredCandidate; o
   }, [m]);
   return (
     <Pressable
-      onPress={open}
+      onLongPress={() => openContentActions(m)} onPress={open}
       onPressIn={() => Animated.timing(pressScale, { toValue: 0.98, duration: 90, useNativeDriver: true }).start()}
       onPressOut={() => Animated.timing(pressScale, { toValue: 1, duration: 120, useNativeDriver: true }).start()}
       accessibilityRole="button"

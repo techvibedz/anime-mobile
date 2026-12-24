@@ -348,6 +348,24 @@ test("direct validation reports each newly playable server cumulatively", async 
   assert.deepEqual(updates, [["streamwish"], ["streamwish", "mp4upload"]]);
 });
 
+test("native probe rejects a failed segment, empty media and HTML error pages", async () => {
+  const calls: string[] = [];
+  const probe = (url: string) => probeMediaUrl(url, { Referer: "https://embed.example/" }, async (path, init) => {
+    assert.equal(init.headers.Referer, "https://embed.example/");
+    calls.push(path);
+    if (path.endsWith("/master.m3u8")) return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nlow/index.m3u8");
+    if (path.endsWith("/index.m3u8")) return new Response("#EXTM3U\n#EXTINF:5,\nfirst.ts");
+    assert.equal(init.headers.Range, path.endsWith(".ts") ? "bytes=0-511" : "bytes=0-1");
+    if (path.endsWith("/first.ts")) return new Response("", { status: 403 });
+    if (path.endsWith("/empty.mp4")) return new Response(null, { headers: { "Content-Length": "0" } });
+    return new Response("<html>unavailable</html>", { headers: { "Content-Type": "text/html" } });
+  });
+  assert.equal(await probe("https://cdn.example/master.m3u8"), false);
+  assert.equal(calls[2], "https://cdn.example/low/first.ts");
+  assert.equal(await probe("https://cdn.example/empty.mp4"), false);
+  assert.equal(await probe("https://cdn.example/error.mp4"), false);
+});
+
 test("media probe accepts reachable bytes and rejects HTTP failures", async () => {
   assert.equal(await probeMediaUrl("https://cdn.example.com/video.mp4", {}, async () => ({ ok: true, status: 206 })), true);
   assert.equal(await probeMediaUrl("https://cdn.example.com/video.mp4", {}, async () => ({ ok: false, status: 403 })), false);

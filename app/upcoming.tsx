@@ -1,8 +1,11 @@
+import { useVisibleItems, animeTarget } from "../lib/contentFilter";
 // Upcoming anime, loaded a page at a time so the full not-yet-released catalogue
 // remains scrollable. Cards open the metadata detail page before release.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { View, Text, Pressable, FlatList, RefreshControl, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, Pressable, FlatList, StyleSheet } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
+import { LogoLoader } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -160,6 +163,7 @@ export default function UpcomingScreen() {
   // AniList already returns each view in order; "soonest" still gets the
   // precision-aware pass so "يناير 2027" lands after 10 January, not before.
   const sorted = useMemo(() => (items ? (sort === "soon" ? sortUpcomingAnime(items, "soon") : items) : []), [items, sort]);
+  const visibleCards = useVisibleItems(sorted, animeTarget);
 
   const openItem = useCallback(
     (c: CatalogCardData) => makeOpener(items ?? [])(c),
@@ -193,11 +197,11 @@ export default function UpcomingScreen() {
       <ScreenHeader title={t.upcomingTitle} right={<CardLayoutControl layout={cards.layout} onChange={cards.setLayout} />} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
           key={`${cards.layout}-${cards.columns}`}
-          data={sorted}
+          data={visibleCards}
           numColumns={cards.columns}
           keyExtractor={(item) => String(item.id)}
           showsVerticalScrollIndicator={false}
@@ -221,10 +225,10 @@ export default function UpcomingScreen() {
             </View>
           }
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+            <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
           }
           ListEmptyComponent={<OfflineNotice offline={online === false} onRetry={onRefresh} />}
-          ListFooterComponent={loadingMore ? <ActivityIndicator color={C.accent} style={{ marginVertical: 20 }} /> : null}
+          ListFooterComponent={loadingMore ? <LogoLoader color={C.accent} style={{ marginVertical: 20 }} /> : null}
           renderItem={({ item }) => <CatalogCard item={toCard(item)} width={cards.cardWidth} layout={cards.layout} onPress={openItem} />}
         />
       )}

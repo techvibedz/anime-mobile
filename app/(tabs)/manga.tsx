@@ -1,3 +1,5 @@
+import { openContentActions } from "../../components/ContentActionSheet";
+import { useVisibleItems, mangaTarget } from "../../lib/contentFilter";
 // Manga hub — one combined feed for every source.
 import { noteScrollActivity } from "../../lib/scrollIdle";
 //
@@ -11,7 +13,6 @@ import { MangaLayoutControl, MangaCover, MangaCardTile, MangaSkeleton, MangaStat
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   Modal,
@@ -19,13 +20,14 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
@@ -102,7 +104,7 @@ export default function MangaHubScreen() {
   const searchSeqRef = useRef(0);
   const rawResultsRef = useRef<MangaCard[]>([]);
   const pagingRef = useRef(false);
-  const continueReading = useContinueReading(10);
+  const continueReading = useVisibleItems(useContinueReading(10), mangaTarget);
 
   // Defer the first fetch until the tab is actually opened — the tab navigator
   // pre-mounts every tab, and the hub has no business fetching at app start.
@@ -265,12 +267,13 @@ export default function MangaHubScreen() {
 
   const footer = canLoadMore ? (
     <Pressable style={s.loadMoreBtn} onPress={() => void loadMore()} disabled={loadingMore || searching} accessibilityRole="button" accessibilityLabel={t.mangaLoadMore}>
-      {loadingMore ? <ActivityIndicator color={M.accent} /> : <Text style={s.loadMoreText}>{t.mangaLoadMore}</Text>}
+      {loadingMore ? <LogoLoader color={M.accent} /> : <Text style={s.loadMoreText}>{t.mangaLoadMore}</Text>}
     </Pressable>
   ) : null;
 
   const shown = useMemo(() => filterMangaCards(results, filters), [results, filters]);
 
+  const featured = useVisibleItems(home?.featured ?? [], mangaTarget);
   return (
     <View style={s.root}>
       <FocusedDarkStatusBar />
@@ -322,7 +325,7 @@ export default function MangaHubScreen() {
             <>
               {searching && (
                 <View style={s.searchProgressRow}>
-                  <ActivityIndicator size="small" color={M.accent} />
+                  <LogoLoader size="small" color={M.accent} />
                   <Text style={s.searchProgressText}>{t.loading}</Text>
                 </View>
               )}
@@ -353,7 +356,7 @@ export default function MangaHubScreen() {
           removeClippedSubviews
           contentContainerStyle={{ paddingBottom: insets.bottom + 110 }}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={() => void loadHome(true)}
               tintColor={M.accent}
@@ -414,7 +417,7 @@ export default function MangaHubScreen() {
             />
           ) : home ? (
             <>
-              {home.featured[0] && <HeroBanner card={home.featured[0]} />}
+              {featured[0] && <HeroBanner card={featured[0]} />}
 
               {home.sections.map((section, i) => (
                 <MangaRail key={section.id} section={section} index={i + 1} />
@@ -553,7 +556,7 @@ function SectionHeader({ title, index }: { title: string; index?: number }) {
 function HeroBanner({ card }: { card: MangaCard }) {
   const cover = upgradeMangaCover(card.cover);
   return (
-    <Pressable style={({ pressed }) => [s.hero, pressed && { opacity: 0.9 }]} onPress={() => openMangaDetail(card)} accessibilityRole="button" accessibilityLabel={card.title}>
+    <Pressable style={({ pressed }) => [s.hero, pressed && { opacity: 0.9 }]} onLongPress={() => openContentActions(mangaTarget(card))} onPress={() => openMangaDetail(card)} accessibilityRole="button" accessibilityLabel={card.title}>
       {/* The cover's own art, blurred, washes the panel; ink gradient keeps text AA. */}
       {cover ? (
         <Image source={{ uri: posterUrl(cover, 120) }} style={MANGA_FILL} contentFit="cover" blurRadius={18} cachePolicy="memory-disk" />
@@ -609,7 +612,7 @@ const ContinueCard = memo(function ContinueCard({ item, onRemove }: { item: Mang
           cover: item.cover,
         })
       }
-      onLongPress={() => onRemove(item)}
+      onLongPress={() => openContentActions(mangaTarget(item))}
       delayLongPress={350}
       accessibilityRole="button"
       accessibilityLabel={`${item.title} — الفصل ${item.chapterNumber}`}
@@ -638,25 +641,27 @@ const MangaRailCard = memo(function MangaRailCard({ card, latest, rank }: { card
   const image = useMemo(() => upgradeMangaCover(card.cover), [card.cover]);
   const alts = useMemo(() => card.coverAlts?.map(upgradeMangaCover), [card.coverAlts]);
   const onPress = useCallback(() => openMangaDetail(card), [card]);
-  return <MangaCardTile image={image} imageAlts={alts} title={card.title} width={RAIL_W}
+  return <MangaCardTile mangaId={card.id} image={image} imageAlts={alts} title={card.title} width={RAIL_W}
     subtitle={latest ? (card.latest || card.type || undefined) : undefined} rank={rank} onPress={onPress} />;
 });
 
 const railKey = (item: MangaCard) => `${item.source}:${item.id}`;
 
 const MangaRail = memo(function MangaRail({ section, index }: { section: MangaHome["sections"][number]; index: number }) {
+  const visible = useVisibleItems(section.items, mangaTarget);
   const latest = section.kind === "latest";
   const ranked = section.kind === "ranked";
   const renderItem = useCallback(({ item, index: i }: { item: MangaCard; index: number }) => (
     <MangaRailCard card={item} latest={latest} rank={ranked ? i + 1 : undefined} />
   ), [latest, ranked]);
+  if (!visible.length) return null;
   return (
     <View style={s.section}>
       <SectionHeader title={section.title} index={index} />
       <FlatList onScroll={noteScrollActivity} scrollEventThrottle={32}
         horizontal
         inverted
-        data={section.items}
+        data={visible}
         keyExtractor={railKey}
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={s.railContent}
@@ -680,6 +685,7 @@ function SearchSkeleton() {
           ))}
         </View>
       ))}
+      <LoaderOverlay top={70} />
     </View>
   );
 }
@@ -687,7 +693,10 @@ function SearchSkeleton() {
 function HubSkeleton() {
   return (
     <View style={s.skeletonWrap}>
-      <MangaSkeleton style={s.skeletonHero} borderRadius={10} />
+      <View>
+        <MangaSkeleton style={s.skeletonHero} borderRadius={10} />
+        <LoaderOverlay />
+      </View>
       <View style={s.skeletonRow}>
         {[0, 1, 2].map((col) => (
           <MangaSkeleton key={col} style={s.skeletonPoster} borderRadius={6} />

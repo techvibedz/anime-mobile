@@ -1,3 +1,4 @@
+import { useVisibleItems } from "../lib/contentFilter";
 // Full watch history — one card per anime with the last episode reached,
 // progress, episode count and per-anime delete.
 
@@ -48,12 +49,13 @@ export default function HistoryScreen() {
 
   const totalEpisodes = groups.reduce((n, g) => n + g.episodes, 0);
 
+  const visibleCards = useVisibleItems(groups ?? [], g => ({ title: g.animeTitle, image: g.image, href: g.animeHref }));
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
       <Aurora />
       <ScreenHeader title={t.watchHistory} />
       <FlatList
-        data={groups}
+        data={visibleCards}
         keyExtractor={(g) => g.key}
         renderItem={({ item }) => <HistoryCard group={item} onDelete={handleDelete} />}
         ListHeaderComponent={

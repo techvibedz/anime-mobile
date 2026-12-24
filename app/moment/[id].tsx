@@ -2,7 +2,8 @@
 // page). Loads the moment and opens the player at its timestamp.
 
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../lib/auth";
@@ -62,7 +63,7 @@ export default function MomentScreen() {
         </>
       ) : (
         <>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
           <Text style={ss.text}>{t.momentOpening}</Text>
         </>
       )}

@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  ActivityIndicator,
   AppState,
   FlatList,
   Modal,
@@ -17,6 +16,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import { LogoLoader } from "../../components/LogoLoader";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { StatusBar } from "expo-status-bar";
 import { MangaPageImage } from "../../components/MangaPageImage";
@@ -1398,7 +1398,7 @@ export default function MangaReaderScreen() {
         />
       ) : (
         <View style={s.loading}>
-          <ActivityIndicator size="large" color={M.nightAccent} />
+          <LogoLoader size="large" color={M.nightAccent} />
           <Text style={s.loadingText}>{t.mangaLoadingChapter}</Text>
         </View>
       )}

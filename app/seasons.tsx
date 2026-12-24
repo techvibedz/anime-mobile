@@ -1,3 +1,4 @@
+import { useVisibleItems, animeTarget } from "../lib/contentFilter";
 // Seasons browser — pick a season (current + the previous ones) and see the
 // anime that aired that season. Data is AniList's per-season catalogue
 // (lib/seasons), filtered to non-adult Japanese productions, then verified
@@ -8,9 +9,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  View, Text, Pressable, FlatList, RefreshControl,
+  View,
+  Text,
+  Pressable,
+  FlatList,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
+import { LoaderOverlay } from "../components/LogoLoader";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -81,6 +87,7 @@ export default function SeasonsScreen() {
   );
 
   const items = itemsByKey[key];
+  const visibleCards = useVisibleItems(items ?? [], animeTarget);
   const showSkeleton = items === undefined && !error;
 
   return (
@@ -109,7 +116,7 @@ export default function SeasonsScreen() {
 
       <FlatList
         key={`${cards.layout}-${cards.columns}`}
-        data={items ?? []}
+        data={visibleCards}
         numColumns={cards.columns}
         keyExtractor={(item) => String(item.id)}
         showsVerticalScrollIndicator={false}
@@ -121,7 +128,7 @@ export default function SeasonsScreen() {
         contentContainerStyle={{ paddingHorizontal: PAD, paddingBottom: insets.bottom + 24, paddingTop: 4, rowGap: GAP }}
         columnWrapperStyle={cards.columnWrapperStyle}
         refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
+          <LogoRefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.accent} colors={[C.accent]} progressBackgroundColor={C.void} />
         }
         ListHeaderComponent={
           <View style={s.listHead}>
@@ -135,6 +142,7 @@ export default function SeasonsScreen() {
               {Array.from({ length: 12 }).map((_, i) => (
                 <Shimmer key={i} style={{ width: cards.cardWidth, height: cards.layout === "list" ? 150 : cards.cardWidth * 1.5, marginBottom: GAP }} borderRadius={R.lg} />
               ))}
+              <LoaderOverlay top={90} />
             </View>
           ) : error ? (
             <OfflineNotice offline={online === false} onRetry={onRefresh} />

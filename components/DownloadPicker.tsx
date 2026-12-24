@@ -5,7 +5,8 @@
 // picker only costs the cheap server-list scrape.
 
 import { useEffect, useState } from "react";
-import { View, Text, Pressable, Modal, ScrollView, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, Modal, ScrollView, StyleSheet } from "react-native";
+import { LogoLoader } from "./LogoLoader";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { listDownloadServers, type DownloadServer } from "../lib/api";
@@ -82,7 +83,7 @@ export function DownloadPicker({
 
           {servers === null ? (
             <View style={st.loading}>
-              <ActivityIndicator color={C.accent} />
+              <LogoLoader color={C.accent} />
               <Text style={st.loadingText}>{t.loadingServers}</Text>
             </View>
           ) : servers.length === 0 ? (

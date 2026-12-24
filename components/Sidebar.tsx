@@ -47,6 +47,7 @@ interface NavRow {
   label: string;
   path?: string;
   match?: string;
+  isNew?: boolean;
 }
 
 function Sidebar() {
@@ -118,6 +119,7 @@ function Sidebar() {
       { icon: "calendar-outline", label: t.scheduleTitle, path: "/schedule", match: "/schedule" },
       { icon: "sparkles-outline", label: t.upcomingTitle, path: "/upcoming", match: "/upcoming" },
       { icon: "albums-outline", label: t.seasonsTitle, path: "/seasons", match: "/seasons" },
+      { icon: "mic-outline", label: "أنمي وكرتون مدبلج", path: "/dubbed", match: "/dubbed", isNew: true },
       { icon: "newspaper-outline", label: t.newsTitle, path: "/news", match: "/news" },
     ] },
     { title: t.sidebarLibrary, items: [
@@ -191,6 +193,7 @@ function Sidebar() {
                   const active = !!item.match && (pathname === item.match || (item.match !== "/" && pathname.startsWith(item.match + "/")));
                   return <Pressable key={item.label} onPress={() => item.path ? go(item.path) : share()} accessibilityRole="button" accessibilityLabel={item.label} accessibilityState={{ selected: active }}
                     style={({ pressed }) => [st.navItem, active && st.navActive, pressed && st.pressed]}>
+                    {item.isNew && <View><Text style={st.fresh}>جديد</Text></View>}
                     <Text style={[st.navLabel, active && st.activeLabel]}>{item.label}</Text>
                     <View style={[st.navIcon, active && st.activeIcon]}><Ionicons name={item.icon} size={20} color={active ? C.accent : C.textSecondary} /></View>
                   </Pressable>;
@@ -243,6 +246,7 @@ const st = StyleSheet.create({
   navItem: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 50, paddingVertical: 6, paddingHorizontal: 12,
     marginBottom: 3, borderRadius: 14, borderWidth: 1, borderColor: "transparent" },
   navActive: { backgroundColor: C.accentSoft, borderColor: C.borderAccent },
+  fresh: { color: C.accent, backgroundColor: C.accent + "20", borderRadius: 12, paddingHorizontal: 9, fontFamily: "Cairo_700Bold", fontSize: 11, lineHeight: 21, overflow: "hidden" },
   navLabel: { flex: 1, minWidth: 0, textAlign: "right", color: C.textSecondary, fontFamily: "Cairo_600SemiBold", fontSize: 14, lineHeight: 24 },
   activeLabel: { color: C.text, fontFamily: "Cairo_700Bold" },
   navIcon: { width: 32, height: 32, borderRadius: 10, flexShrink: 0, alignItems: "center", justifyContent: "center" },

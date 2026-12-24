@@ -1,3 +1,6 @@
+import { useDubShelf } from "../../lib/dubShelf";
+import { animeTarget, useVisibleItems } from "../../lib/contentFilter";
+import { openContentActions } from "../../components/ContentActionSheet";
 import { useEffect, useState, useCallback, useRef, useMemo, memo, startTransition } from "react";
 import {
   View,
@@ -6,7 +9,6 @@ import {
   FlatList,
   Pressable,
   useWindowDimensions,
-  RefreshControl,
   StyleSheet,
   Modal,
   NativeScrollEvent,
@@ -15,6 +17,8 @@ import {
   Animated,
   Easing,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LoaderOverlay } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { router, useFocusEffect } from "expo-router";
@@ -44,7 +48,7 @@ import { AdBanner } from "../../components/AdBanner";
 import { MalCardBadge } from "../../components/MalRating";
 import { reconcileCompletionFromEpisodes, useCompletionLookup, type AnimeCompletion } from "../../lib/completion";
 import { CompletionBadge } from "../../components/CompletionBadge";
-import { PosterCard } from "../../components/PosterCard";
+import { PosterCard, DubBadge, isDubbedHref } from "../../components/PosterCard";
 import { StateView } from "../../components/StateView";
 import { C, S, R, TAr, ELEVATION_GLOW, ELEVATION_NAV, ABSOLUTE_FILL } from "../../lib/theme";
 import { t } from "../../lib/i18n";
@@ -76,7 +80,7 @@ const SECTION_LABELS: Record<string, string> = {
   top_movies: "أكثر الأفلام مشاهدة",
 };
 
-// The home feed shows ONLY witanime's own rails, in payload order: latest
+// The original feed provides witanime rails in payload order: latest
 // episodes, then latest movies / most-watched animes / most-watched movies.
 // Filtering to the known ids keeps a stale cached payload from resurrecting
 // the removed "trending"/"movies" sections.
@@ -89,7 +93,7 @@ const HOME_SECTION_IDS = ["recently_updated", "latest_movies", "top_animes", "to
 // Set by the feed's onScroll: true while the hero is scrolled out of view.
 const heroOffscreen = { current: false };
 
-const HeroCarousel = memo(function HeroCarousel({ featured, topInset }: { featured: FeaturedItem[]; topInset: number }) {
+const HeroCarousel = memo(function HeroCarousel({ featured, topInset }: { featured: readonly FeaturedItem[]; topInset: number }) {
   const { width: SW } = useWindowDimensions();
   const heroRef = useRef<ScrollView>(null);
   const [heroIndex, setHeroIndex] = useState(0);
@@ -210,7 +214,7 @@ const HeroSlide = memo(function HeroSlide({ item, width, height, near, active }:
   // Episode-only slides have no separate details page target besides the anime.
   const canDetail = !isEpisodeUrl(item.href) || !!toAnimeUrl(item.href);
   return (
-    <View style={[ss.heroSlide, { width, height }]}>
+    <Pressable onLongPress={() => openContentActions(animeTarget(item))} style={[ss.heroSlide, { width, height }]}>
       {item.image && near ? (
         <Image source={{ uri: posterUrl(item.image, width * 1.5, 1200) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={item.href} transition={250} />
       ) : null}
@@ -262,7 +266,7 @@ const HeroSlide = memo(function HeroSlide({ item, width, height, near, active }:
           ) : null}
         </View>
       </View>
-    </View>
+    </Pressable>
   );
 });
 
@@ -271,16 +275,17 @@ export default function HomeScreen() {
   const { openSidebar } = useSidebarActions();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [featured, setFeatured] = useState<FeaturedItem[]>([]);
+  const [allFeatured, setFeatured] = useState<FeaturedItem[]>([]);
+  const featured = useVisibleItems(allFeatured, animeTarget);
   const [sections, setSections] = useState<HomeSection[]>([]);
   const [history, setHistory] = useState<WatchEntry[]>([]);
   // Anime the user marked "completed" on its detail page never sit in
   // Continue Watching — they told us they're done with it.
   const completionLookup = useCompletionLookup();
-  const continueItems = useMemo(
+  const continueItems = useVisibleItems(useMemo(
     () => history.filter((e) => !completionLookup.get({ hrefs: [e.animeHref], titles: [e.animeTitle] })?.marked),
     [history, completionLookup],
-  );
+  ), e => ({ title: e.animeTitle, image: e.image, href: e.animeHref }));
   const [unread, setUnread] = useState(0);
   // True once a connectivity probe confirms the device is offline AND we have no
   // content to show — drives the offline home state (funnels to Downloads).
@@ -490,10 +495,19 @@ export default function HomeScreen() {
     });
   }, [topBarSolid]);
 
-  // Show only the known witanime rails, in the payload's (display) order.
+  const { items: dubbed } = useDubShelf("", refreshing);
+  const dubSection = useMemo<HomeSection>(() => ({
+    id: "top_dubbed", title: "أفضل المدبلجات", type: "anime",
+    items: dubbed.map(({ title, image, kind, href }) => ({
+      title, image: image || "", href, type: kind, status: null, description: null, rating: null, isNew: false,
+    })),
+  }), [dubbed]);
   const visibleSections = useMemo(
-    () => sections.filter((s) => HOME_SECTION_IDS.includes(s.id)),
-    [sections],
+    () => {
+      const rails = sections.filter((s) => HOME_SECTION_IDS.includes(s.id));
+      if (dubbed.length) rails.splice(1, 0, dubSection);
+      return rails;
+    }, [sections, dubbed, dubSection],
   );
 
   if (loading) return <HomeSkeleton />;
@@ -552,9 +566,10 @@ export default function HomeScreen() {
         onScroll={onFeedScroll}
         scrollEventThrottle={32}
         refreshControl={
-          <RefreshControl
+          <LogoRefreshControl
             refreshing={refreshing}
             onRefresh={() => { setRefreshing(true); reload(); }}
+            indicatorTop={insets.top + 76}
             tintColor={C.accent}
             colors={[C.accent]}
             progressBackgroundColor={C.void}
@@ -757,8 +772,11 @@ const HomeRail = memo(function HomeRail({ section, index: si, onEpisodePress }: 
   // behind the See all button); anime rails keep the wider preview.
   const MAX_PREVIEW = section.type === "episode" ? 10 : 15;
   const previewItems = useMemo(() => section.items.slice(0, MAX_PREVIEW), [section.items, MAX_PREVIEW]);
+  const shownCards = useVisibleItems(previewItems, animeTarget);
+  if (!shownCards.length && section.items.length <= MAX_PREVIEW) return null;
   const hasMore = section.items.length > MAX_PREVIEW;
   const openAll = () => {
+    if (section.id === "top_dubbed") { router.push("/dubbed"); return; }
     const localized = SECTION_LABELS[section.id] || section.title;
     router.push(`/see-all/${encodeURIComponent(section.id)}?title=${encodeURIComponent(localized)}&type=${section.type}`);
   };
@@ -782,7 +800,7 @@ const HomeRail = memo(function HomeRail({ section, index: si, onEpisodePress }: 
         maxToRenderPerBatch={4}
         windowSize={3}
         removeClippedSubviews
-        data={previewItems}
+        data={shownCards}
         keyExtractor={(item, i) => item.href || String(i)}
         contentContainerStyle={{ paddingHorizontal: PAD, gap: 14 }}
         renderItem={renderItem}
@@ -1015,7 +1033,7 @@ const ForYouRail = memo(function ForYouRail({ history, width }: { history: Watch
 
   // Filter at render too: a cached rail (or one computed before the ✓ mark)
   // drops the anime the moment it is marked completed.
-  const visible = useMemo(() => (tasteItems ?? items).filter((item) =>
+  const uncompleted = useMemo(() => (tasteItems ?? items).filter((item) =>
     ![item.title, item.titleEnglish].some((title) =>
       !!title && (completedTitles.keys.has(animeTitleKey(title)) || completedTitles.canons.has(canonTitle(title))))),
   [items, tasteItems, completedTitles]);
@@ -1026,6 +1044,7 @@ const ForYouRail = memo(function ForYouRail({ history, width }: { history: Watch
     <AniListPosterCard entry={item} width={width} topRight={<MalCardBadge title={item.title} />} />
   ), [width]);
 
+  const visible = useVisibleItems(uncompleted, animeTarget);
   if (visible.length === 0) return null;
   return (
     <View style={ss.section}>
@@ -1066,7 +1085,7 @@ const EpisodeCardView = memo(function EpisodeCardView({ item, onPress }: { item:
   const epNum = episodeNumberFromUrl(item.href) ?? extractEpisodeNumber(item.title);
   return (
     <Pressable
-      onPress={() => onPress(item)}
+      onLongPress={() => openContentActions(animeTarget(item))} onPress={() => onPress(item)}
       style={({ pressed }) => ({ width: EP_W, opacity: pressed ? 0.85 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] })}
     >
       <View style={ss.epCard}>
@@ -1192,7 +1211,7 @@ const ContinueCard = memo(function ContinueCard({ entry, onRemove, onOpen }: { e
   const support = [epHasName ? "" : epTitle, t.minLeft(remainMin)].filter(Boolean).join(" · ");
   return (
     <Pressable
-      onPress={() => onOpen(entry)}
+      onLongPress={() => openContentActions({ title: entry.animeTitle, image: entry.image, href: entry.animeHref })} onPress={() => onOpen(entry)}
       style={({ pressed }) => ({ width: EP_W, opacity: pressed ? 0.85 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] })}
     >
       <View style={ss.epCard}>
@@ -1209,6 +1228,8 @@ const ContinueCard = memo(function ContinueCard({ entry, onRemove, onOpen }: { e
           <Ionicons name="play" size={11} color={C.textOnAccent} />
           <Text style={ss.epPillText}>{t.resume}</Text>
         </View>
+        {(isDubbedHref(entry.animeHref) || isDubbedHref(entry.episodeHref)) &&
+          <View pointerEvents="none" style={{ position: "absolute", top: 8, left: 8 }}><DubBadge /></View>}
         {/* Delete button */}
         <Pressable
           onPress={(e) => { e.stopPropagation?.(); onRemove(entry.episodeHref); }}
@@ -1269,7 +1290,10 @@ function HomeEmpty({
 function HomeSkeleton() {
   return (
     <View style={ss.root}>
-      <Shimmer style={{ width: "100%", height: HERO_H }} borderRadius={0} />
+      <View>
+        <Shimmer style={{ width: "100%", height: HERO_H }} borderRadius={0} />
+        <LoaderOverlay />
+      </View>
       <View style={{ paddingHorizontal: PAD, marginTop: 28 }}>
         <Shimmer style={{ width: 160, height: 20, marginBottom: 16 }} />
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>

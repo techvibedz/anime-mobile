@@ -40,7 +40,7 @@ export function AniListPosterCard({ entry, width, layout, titleLines = 2, topRig
   const open = useCallback(() => openAniListEntry(entry), [entry]);
 
   return (
-    <PosterCard
+    <PosterCard identity={entry}
       image={entry.image}
       title={entry.title}
       subtitle={entry.format || undefined}

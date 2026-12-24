@@ -6,9 +6,9 @@ import {
   ScrollView,
   Pressable,
   TextInput,
-  ActivityIndicator,
   Share,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -224,7 +224,7 @@ export default function WatchPartyScreen() {
               </Pressable>
             ) : conn !== "error" && !noHost ? (
               <View style={s.followBanner}>
-                <ActivityIndicator size="small" color={C.accent} />
+                <LogoLoader size="small" color={C.accent} />
                 <Text style={s.followText}>{conn === "online" ? t.wpHostPicking : t.wpConnecting}</Text>
               </View>
             ) : null}
@@ -244,7 +244,7 @@ export default function WatchPartyScreen() {
 
             <Pressable style={[s.primaryBtn, busy && { opacity: 0.6 }]} onPress={onCreate} disabled={busy}>
               {busy ? (
-                <ActivityIndicator size="small" color={C.black} />
+                <LogoLoader size="small" color={C.black} />
               ) : (
                 <Ionicons name="add-circle" size={18} color={C.black} />
               )}

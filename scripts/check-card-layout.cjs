@@ -137,13 +137,15 @@ const theme = loadUi("lib/theme.ts", {});
     "react-native": native,
     "expo-image": { Image: "Image" },
     "expo-linear-gradient": { LinearGradient: "Gradient" },
-    "../lib/contentFilter": { useContentState: () => "ok" },
+    "./LogoLoader": { LogoLoader: "LogoLoader" },
+    "../lib/contentFilter": { useContentState: () => "ok", useSuppressed: ({ title }) => title === "Hidden title" },
     "./ContentActionSheet": { openContentActions() {} },
     "@expo/vector-icons": { Ionicons: "Icon" },
     "../lib/theme": theme,
     "../lib/img": { posterUrl: uri => uri },
     "../lib/i18n": { t: { newBadge: "جديد" } },
   });
+  assert.equal(card.PosterCard({ title: "Hidden title", width: 108 }), null);
   const longTitle = "A very long anime title that must not expand the entire grid row";
   const posterSource = fs.readFileSync("components/PosterCard.tsx", "utf8");
   assert(posterSource.includes("export const GRID_TITLE_BAND"), "the overlaid title band must be a shared constant for callers");

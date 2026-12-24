@@ -1,3 +1,5 @@
+import { useDubShelf } from "../../lib/dubShelf";
+import { useVisibleItems, animeTarget } from "../../lib/contentFilter";
 import { useState, useCallback, useRef, useEffect, memo, startTransition } from "react";
 import { GlassIconButton } from "../../components/ScreenChrome";
 import { Glass } from "../../components/Glass";
@@ -8,13 +10,13 @@ import {
   TextInput,
   Pressable,
   FlatList,
-  ActivityIndicator,
-  RefreshControl,
   StyleSheet,
   Animated,
   Easing,
   useWindowDimensions,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -82,6 +84,7 @@ function SkeletonGrid({ width, layout }: { width: number; layout: CardLayout }) 
           <Animated.View style={[ss.skeletonCard, { width, height: layout === "list" ? 150 : width * 1.5, opacity: pulse }]} />
         </View>
       ))}
+      <LoaderOverlay top={90} />
     </View>
   );
 }
@@ -149,6 +152,7 @@ export default function SearchScreen() {
   const { genre: genreParam, q: qParam } = useLocalSearchParams<{ genre?: string; q?: string }>();
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<SearchResult[]>([]);
+  const visibleCards = useVisibleItems(items ?? [], animeTarget);
   const [loading, setLoading] = useState(true);
   const [searching, setSearching] = useState(false);
   // The previous grid stays up while a new query runs — dimmed, so it doesn't
@@ -424,6 +428,11 @@ export default function SearchScreen() {
 
   const showingSearch = modeRef.current === "search" && query.trim().length > 0;
   const trimmedQuery = query.trim();
+  const dubTerm = activeGenre === "All" ? trimmedQuery : null;
+  const dub = useDubShelf(dubTerm, refreshing);
+  const dubbed = useVisibleItems(dub.items, animeTarget);
+  const grid = dubbed.length && stale && searching ? [] : visibleCards;
+  const count = grid.length + dubbed.length;
   return (
     <View style={[ss.root, { paddingTop: insets.top }]}>
       {/* ── Search console — one cohesive surface lifted over the grid ── */}
@@ -435,9 +444,9 @@ export default function SearchScreen() {
           </View>
           <View style={ss.headerTitleRow}>
             <Text style={ss.heading}>{t.discover}</Text>
-            {!loading && items.length > 0 && (
+            {!loading && count > 0 && (
               <View style={ss.countPill}>
-                <Text style={ss.countPillText}>{items.length}</Text>
+                <Text style={ss.countPillText}>{count}</Text>
               </View>
             )}
           </View>
@@ -448,7 +457,7 @@ export default function SearchScreen() {
         <Glass radius={R.pill} style={[ss.searchBar, searching && ss.searchBarActive]}>
           <View style={[ss.searchIcon, searching && ss.searchIconActive]}>
             {searching ? (
-              <ActivityIndicator size="small" color={C.accent} />
+              <LogoLoader size="small" color={C.accent} />
             ) : (
               <Ionicons name="search" size={18} color={C.accent} />
             )}
@@ -520,13 +529,13 @@ export default function SearchScreen() {
           <Text style={ss.resultsLabel}>{t.searchSourcesIncomplete} {t.retry}</Text>
         </Pressable>
       )}
-      {loading ? (
+      {!dubbed.length && (loading || (dub.pending && !visibleCards.length)) ? (
         <SkeletonGrid width={cards.cardWidth} layout={cards.layout} />
-      ) : items.length > 0 ? (
+      ) : count > 0 ? (
         <FlatList onScroll={noteScrollActivity} scrollEventThrottle={32}
-          style={stale && searching ? { opacity: 0.45 } : undefined}
+          style={!dubbed.length && stale && searching ? { opacity: 0.45 } : undefined}
           key={`${cards.layout}-${cards.columns}`}
-          data={items}
+          data={grid}
           numColumns={cards.columns}
           keyExtractor={keyExtractor}
           showsVerticalScrollIndicator={false}
@@ -541,7 +550,7 @@ export default function SearchScreen() {
           onEndReached={loadMoreGenre}
           onEndReachedThreshold={0.5}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}
@@ -549,10 +558,25 @@ export default function SearchScreen() {
               progressBackgroundColor={C.void}
             />
           }
-          ListHeaderComponent={showingSearch ? (
-            <Text style={ss.resultsLabel}>{t.searchResultsFor(query.trim())}</Text>
-          ) : null}
-          ListFooterComponent={loadingMore ? <ActivityIndicator color={C.accent} style={{ paddingVertical: 20 }} /> : null}
+          ListHeaderComponent={<>
+            {!!dubbed.length && <View style={{ marginBottom: 14 }}>
+              <View style={ss.dubHeading}>
+                <Text style={ss.dubTitle}>أنمي وكرتون مدبلج</Text>
+                <Pressable hitSlop={10} onPress={() => router.push({ pathname: "/dubbed", params: { q: trimmedQuery } })}>
+                  <Text style={ss.dubAll}>{t.seeAllShort}  ‹</Text>
+                </Pressable>
+              </View>
+              <FlatList horizontal inverted showsHorizontalScrollIndicator={false} data={dubbed}
+                initialNumToRender={4} keyExtractor={d => d.href}
+                contentContainerStyle={{ gap: 12 }}
+                renderItem={({item}) => <PosterCard image={item.image} title={item.title}
+                  width={116} recyclingKey={item.href} onPressIn={() => warmAnimeDetail(item.href)}
+                  onPress={() => router.push(`/anime/${encodeURIComponent(item.href)}`)} />} />
+            </View>}
+            {showingSearch && grid.length > 0 && !stale && <Text style={ss.resultsLabel}>{t.searchResultsFor(trimmedQuery)}</Text>}
+            {!showingSearch && !!dubbed.length && !!grid.length && <Text style={[ss.dubTitle, { alignSelf: "flex-end", marginBottom: 12 }]}>كل الأنميات</Text>}
+          </>}
+          ListFooterComponent={loadingMore ? <LogoLoader color={C.accent} style={{ paddingVertical: 20 }} /> : null}
           renderItem={renderResult}
         />
       ) : (
@@ -649,6 +673,9 @@ const ss = StyleSheet.create({
   progressStrip: { ...ABSOLUTE_FILL, overflow: "hidden", borderRadius: 1 },
 
   // Results
+  dubHeading: { flexDirection: "row-reverse", alignItems: "center", justifyContent: "space-between", marginBottom: 10 },
+  dubTitle: { fontFamily: "Cairo_700Bold", fontSize: 17, color: C.bone, paddingRight: 8, borderRightWidth: 3, borderColor: C.accent },
+  dubAll: { fontFamily: "Cairo_700Bold", color: C.accent, fontSize: 13 },
   resultsLabel: {
     ...TAr.bodySmall, color: C.textSecondary,
     textAlign: "right",

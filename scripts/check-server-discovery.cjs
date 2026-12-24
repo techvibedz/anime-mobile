@@ -136,6 +136,29 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
   const storage = { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} };
   const domains = loadPure(path.join(root, 'lib/scraper/sourceDomains.ts'), { '@react-native-async-storage/async-storage': storage });
   const providers = loadPure(path.join(root, 'lib/videoProviders.ts'));
+  // A dubbed episode must never enter the title-based subtitle discovery path.
+  {
+    const api = ts.createSourceFile('api.ts', fs.readFileSync(path.join(root, 'lib/api.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
+    const code = api.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'fetchCompleteVideoServers').getText(api);
+    const episodeUrl = 'https://www.stardima.com/tvshow/show/play/42';
+    const ctx = vm.createContext({
+      exports: {},
+      require(name) {
+        assert.equal(name, './stardima');
+        return { dubServers: (opts, resolve) => {
+          assert.equal(opts.episodeUrl, episodeUrl);
+          return resolve({ source: 'stardima' });
+        } };
+      },
+      resolveDirectServerUrl: async (server, timeout, fresh, dubbed) => {
+        assert.equal(server.source, 'stardima');
+        assert.ok(timeout > 0 && fresh && dubbed);
+        return 'native';
+      },
+    });
+    vm.runInContext(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, ctx);
+    assert.equal(await ctx.exports.fetchCompleteVideoServers({ episodeUrl, force: true, animeTitle: 'Show', episodeNumber: 7 }), 'native');
+  }
   const jobs = [];
   const witHtml = '<meta property="og:title" content="Show"><a href="/anime/show"><img src="show.jpg"><h3>Show</h3></a><a href="/watch/show/7">7</a>';
   const up4Html = '<link rel="canonical" href="https://w1.anime4up.rest/anime/show"><div class="anime-card-title"><h3><a href="/anime/show">Show</a></h3></div><a href="/episode/انمي-show-الحلقة-7-مترجمة/" title="الحلقة 7">7</a><ul id="episode-servers"><li data-watch="https://www.mp4upload.com/embed-show.html"><a>Mp4upload</a></li></ul>';
@@ -225,6 +248,7 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
   findApply(watch);
   let states = [];
   const picker = vm.createContext({
+    force: false,
     sortVideoServers: loadPure(path.join(root, 'lib/videoProviders.ts')).sortVideoServers,
     setServers: (update) => { states = update(states); },
     setActiveIdx: () => {}, setTitle: () => {}, setAnimeTitle: () => {}, setAnimeHref: () => {},
@@ -242,6 +266,12 @@ async function check(project, desktop, primarySource, missingWit = false, witCac
   assert.equal(states[0].status, 'resolving', 'progressive discovery must preserve playback state');
   show([row('vid3rb')]);
   assert.equal(states.length, 2, 'an incomplete final payload must not remove already discovered servers');
+  states[0].status = 'failed';
+  show([{ ...row('mp4upload'), videoUrl: 'https://example.com/old.mp4' }]);
+  assert.equal(states[0].status, 'failed', 'late discoveries must not revive a failed server');
+  picker.force = true;
+  show([{ ...row('mp4upload'), videoUrl: 'https://example.com/new.mp4' }]);
+  assert.equal(states[0].status, 'playing', 'explicit retry accepts a refreshed URL');
   console.log('Picker preserves discovered servers, playback state and selected indices');
   let pick;
   function findPick(node) {

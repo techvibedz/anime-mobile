@@ -9,8 +9,6 @@ import {
   StyleSheet,
   Modal,
   I18nManager,
-  ActivityIndicator,
-  RefreshControl,
   Animated,
   Easing,
   Keyboard,
@@ -19,6 +17,8 @@ import {
   type NativeSyntheticEvent,
   type NativeScrollEvent,
 } from "react-native";
+import { LogoRefreshControl } from "../../components/LogoRefreshControl";
+import { LogoLoader, LoaderOverlay } from "../../components/LogoLoader";
 import { Image } from "expo-image";
 import { useLocalSearchParams, router, useFocusEffect } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -45,10 +45,10 @@ import { Shimmer } from "../../components/Shimmer";
 import { LiquidGlass } from "../../components/LiquidGlass";
 import { DownloadPicker } from "../../components/DownloadPicker";
 import { ShareCard } from "../../components/ShareCard";
-import { PosterCard, INLINE_POSTER_BADGE, GRID_TITLE_BAND } from "../../components/PosterCard";
+import { DubBadge, isDubbedHref, PosterCard, INLINE_POSTER_BADGE, GRID_TITLE_BAND } from "../../components/PosterCard";
 import { openContentActions } from "../../components/ContentActionSheet";
 import { ZoomableImage } from "../../components/ZoomableImage";
-import { useContentState, revealAnime } from "../../lib/contentFilter";
+import { useSuppressed, useContentState, revealAnime } from "../../lib/contentFilter";
 import { CardLayoutControl } from "../../components/CardLayoutControl";
 import { useCardLayout } from "../../lib/cardLayout";
 import { C, R, S, TAr, ELEVATION_CARD, ELEVATION_NAV, ABSOLUTE_FILL } from "../../lib/theme";
@@ -162,7 +162,7 @@ export default function AnimeDetailScreen() {
   const isPending = isPendingAniListHref(routeHref);
   const [resolvedHref, setResolvedHref] = useState<string | null>(null);
   const animeHref = isPending ? resolvedHref ?? "" : routeHref;
-  const isMainSource = /witanime/i.test(animeHref);
+  const isMainSource = /witanime/i.test(animeHref) || animeHref.startsWith("https://www.stardima.com/");
   const refreshDetailRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -213,6 +213,7 @@ export default function AnimeDetailScreen() {
           const res = await fetchEpisodes(animeHref, (fresh) => { updated = true; apply(fresh); }, { forceRefresh });
           if (!active) return;
           if (!updated) apply(res);
+          if (animeHref.startsWith("https://www.stardima.com/")) return;
           const title = res.data.title;
           const applyUp4 = (enrich: Awaited<ReturnType<typeof fetchEpisodesUp4>>) => {
             if (!active) return;
@@ -319,6 +320,11 @@ export default function AnimeDetailScreen() {
     setRelationsLoading(true);
     setMayLikeLoading(true);
     (async () => {
+      if (animeHref.startsWith("https://www.stardima.com/")) {
+        setRelationsLoading(false);
+        setMayLikeLoading(false);
+        return;
+      }
       const sections = await fetchWitanimeSections(animeHref, data.title).catch(() => null);
       if (cancelled) return;
       setMayLike(sections?.mayLike ?? []);
@@ -486,7 +492,11 @@ export default function AnimeDetailScreen() {
   }, [play, data]);
 
   // Content filter: hidden / Safe-mode-flagged art stays blurred until tapped.
-  const contentState = useContentState(data?.title);
+  const target = { title: data?.title || pendingEntry?.title || "", href: animeHref,
+    image: data?.poster || pendingEntry?.image, titleEnglish: pendingEntry?.titleEnglish, anilistId: pendingEntry?.anilistId };
+  const suppressed = useSuppressed(target);
+  const safety = useContentState(data?.title);
+  const contentState = suppressed ? "hidden" : safety;
   const artCovered = contentState !== "ok";
   // Detail poster loads the ORIGINAL file (full quality, also in the zoom
   // viewer); if the original fails, fall back to the sized Photon copy.
@@ -494,7 +504,7 @@ export default function AnimeDetailScreen() {
   useEffect(() => setOrigFailed(false), [data?.poster]);
   const heroPosterUri = origFailed ? posterUrl(data?.poster, POSTER_W) : originalImageUrl(data?.poster) ?? posterUrl(data?.poster, POSTER_W);
 
-  if (loading) return <DetailSkeleton poster={pendingEntry?.image} />;
+  if (loading) return <DetailSkeleton poster={suppressed ? undefined : pendingEntry?.image} />;
 
   if (error || !data) {
     return (
@@ -528,9 +538,10 @@ export default function AnimeDetailScreen() {
         onScroll={onDetailScroll}
         scrollEventThrottle={16}
         refreshControl={
-          <RefreshControl
+          <LogoRefreshControl
             refreshing={refreshing}
             onRefresh={reload}
+            indicatorTop={insets.top + 64}
             tintColor={C.accent}
             colors={[C.accent]}
             progressBackgroundColor={C.void}
@@ -539,7 +550,7 @@ export default function AnimeDetailScreen() {
       >
         {/* ── Backdrop — a blurred wash of the art behind a centred poster ── */}
         <View style={ss.banner}>
-          {(data.banner || data.poster) ? (
+          {!suppressed && (data.banner || data.poster) ? (
             <Image
               // Tiny source: it is blurred anyway, so decode cost stays trivial.
               source={{ uri: posterUrl(data.banner || data.poster, 180) }}
@@ -562,16 +573,17 @@ export default function AnimeDetailScreen() {
           <View style={ss.heroCenter}>
             {data.poster ? (
               <Pressable
+                onLongPress={() => openContentActions(target)}
                 onPress={() => {
                   if (contentState === "adult") revealAnime(data.title);
-                  else if (contentState === "hidden") openContentActions({ title: data.title, image: data.poster, href: animeHref });
+                  else if (contentState === "hidden") openContentActions(target);
                   else setPosterOpen(true);
                 }}
                 style={({ pressed }) => [ss.heroPosterPressable, pressed && { opacity: 0.86 }]}
                 accessibilityRole="imagebutton"
                 accessibilityLabel={t.viewPoster}
               >
-                <Image
+                {suppressed ? <View style={ss.heroPoster} /> : <Image
                   source={{ uri: heroPosterUri }}
                   style={ss.heroPoster}
                   priority="high"
@@ -580,7 +592,8 @@ export default function AnimeDetailScreen() {
                   cachePolicy="memory-disk"
                   transition={200}
                   blurRadius={artCovered ? 45 : undefined}
-                />
+                />}
+                {!artCovered && isDubbedHref(animeHref) && <View pointerEvents="none" style={{ position: "absolute", top: 9, left: 9 }}><DubBadge /></View>}
                 {artCovered ? (
                   <View style={ss.heroCover} pointerEvents="none">
                     <Ionicons name={contentState === "hidden" ? "eye-off" : "alert-circle"} size={28} color={C.white} />
@@ -737,7 +750,7 @@ export default function AnimeDetailScreen() {
           <GlassCircleBtn
             icon="ellipsis-horizontal"
             label="إخفاء أو إبلاغ"
-            onPress={() => openContentActions({ title: data.title, image: data.poster, href: animeHref })}
+            onPress={() => openContentActions(target)}
           />
         </View>
         <GlassCircleBtn icon="chevron-forward" onPress={() => router.back()} />
@@ -796,7 +809,7 @@ export default function AnimeDetailScreen() {
           onRequestClose={() => setPosterOpen(false)}
         >
           <View style={ss.posterViewer}>
-            <ActivityIndicator style={ss.posterViewerLoader} size="large" color={C.accent} />
+            <LogoLoader style={ss.posterViewerLoader} size="large" color={C.accent} />
             {/* Pinch / drag / double-tap to zoom into the original-quality art. */}
             <ZoomableImage
               uri={origFailed ? posterUrl(data.poster, SW, 1200) : originalImageUrl(data.poster)}
@@ -1387,7 +1400,8 @@ const EpisodeGridCard = memo(function EpisodeGridCard({
   /** Filler/canon classification (undefined = canon / unknown). */
   kind?: EpKind;
 }) {
-  const artBlur = useContentState(animeTitle) !== "ok" ? 45 : undefined;
+  const visibility = useContentState(animeTitle);
+  const artBlur = visibility === "adult" ? 45 : undefined;
   const dlDone = dl?.status === "completed";
   const dlBusy = dl?.status === "downloading" || dl?.status === "resolving";
   const dlPct = Math.round((dl?.progress ?? 0) * 100);
@@ -1437,7 +1451,7 @@ const EpisodeGridCard = memo(function EpisodeGridCard({
       ]}
     >
       <View style={[ss.epCardThumb, watched && ss.epCardThumbWatched]}>
-        {ep.screenshot ? (
+        {visibility === "hidden" ? null : ep.screenshot ? (
           <Image source={{ uri: posterUrl(ep.screenshot, width) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={ep.screenshot} transition={120} blurRadius={artBlur} />
         ) : poster ? (
           <Image source={{ uri: posterUrl(poster, width) }} style={ABSOLUTE_FILL} contentFit="cover" cachePolicy="memory-disk" recyclingKey={poster} transition={120} blurRadius={artBlur} />
@@ -1517,7 +1531,7 @@ function RelatedTab({ items, loading }: { items: RelatedTabItem[]; loading: bool
   if (loading) {
     return (
       <View style={ss.emptyTab}>
-        <ActivityIndicator color={C.accent} />
+        <LogoLoader color={C.accent} />
         <Text style={ss.emptyTabText}>{t.loading}</Text>
       </View>
     );
@@ -1591,7 +1605,7 @@ function MayLikeTab({ items, loading }: { items: RelatedAnimeCard[]; loading: bo
   if (loading) {
     return (
       <View style={ss.emptyTab}>
-        <ActivityIndicator color={C.accent} />
+        <LogoLoader color={C.accent} />
         <Text style={ss.emptyTabText}>{t.loading}</Text>
       </View>
     );
@@ -1653,7 +1667,7 @@ function InfoTab({ data, isMainSource }: { data: AnimeDetail; isMainSource: bool
   if (loading && rows.length === 0) {
     return (
       <View style={ss.emptyTab}>
-        <ActivityIndicator color={C.accent} />
+        <LogoLoader color={C.accent} />
         <Text style={ss.emptyTabText}>{t.loadingInfo}</Text>
       </View>
     );
@@ -1686,7 +1700,10 @@ function InfoTab({ data, isMainSource }: { data: AnimeDetail; isMainSource: bool
 function DetailSkeleton({ poster }: { poster?: string | null }) {
   return (
     <View style={ss.root}>
-      <Shimmer style={{ width: "100%", height: BANNER_H }} borderRadius={0} />
+      <View>
+        <Shimmer style={{ width: "100%", height: BANNER_H }} borderRadius={0} />
+        <LoaderOverlay top={Math.max(40, BANNER_H / 2 - 80)} />
+      </View>
       <View style={{ paddingHorizontal: PAD, marginTop: -88, flexDirection: "row-reverse", alignItems: "flex-end" }}>
         {poster ? (
           <Image source={{ uri: poster }} style={{ width: 112, height: 168, borderRadius: R.lg }} contentFit="cover" cachePolicy="memory-disk" transition={0} />

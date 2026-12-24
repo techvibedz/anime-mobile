@@ -1,11 +1,20 @@
+import { DubBadge, isDubbedHref } from "../components/PosterCard";
+import { useVisibleItems } from "../lib/contentFilter";
+import { openContentActions } from "../components/ContentActionSheet";
 // Downloads — episodes saved for offline viewing. Lists every download with live
 // progress (subscribed to lib/downloads), plays completed ones from the local
 // file (offline, no scraping), and lets the user retry a failed one or delete.
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  View, Text, FlatList, Pressable, StyleSheet, Alert, ActivityIndicator,
+  View,
+  Text,
+  FlatList,
+  Pressable,
+  StyleSheet,
+  Alert,
 } from "react-native";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -58,16 +67,17 @@ export default function DownloadsScreen() {
     .filter((d) => d.status === "completed")
     .reduce((sum, d) => sum + (d.totalBytes || d.bytes || 0), 0);
 
+  const visibleCards = useVisibleItems(items ?? [], i => ({ title: i.animeTitle || i.episodeTitle || "", image: i.image }));
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
       <Aurora />
       <ScreenHeader title={t.downloadsTitle} />
 
       {items === null ? (
-        <View style={s.center}><ActivityIndicator size="large" color={C.accent} /></View>
+        <View style={s.center}><LogoLoader size="large" color={C.accent} /></View>
       ) : (
         <FlatList
-          data={items}
+          data={visibleCards}
           keyExtractor={(it) => it.id}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingHorizontal: PAD, paddingBottom: insets.bottom + 24 }}
@@ -111,6 +121,7 @@ function DownloadRow({
 
   return (
     <Pressable
+      onLongPress={() => openContentActions({ title: item.animeTitle || item.episodeTitle || "", image: item.image })}
       onPress={done ? onPlay : failed ? onRetry : undefined}
       style={({ pressed }) => [s.row, pressed && done && { opacity: 0.85 }]}
     >
@@ -128,9 +139,11 @@ function DownloadRow({
           ) : failed ? (
             <Ionicons name="refresh" size={16} color="#fff" />
           ) : (
-            <ActivityIndicator size="small" color="#fff" />
+            <LogoLoader size="small" color="#fff" />
           )}
         </View>
+        {(isDubbedHref(item.animeHref) || isDubbedHref(item.episodeHref)) &&
+          <View style={{ position: "absolute", top: 4, left: 4 }}><DubBadge /></View>}
       </View>
 
       <View style={s.meta}>

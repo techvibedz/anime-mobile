@@ -12,23 +12,20 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { C, R } from "../lib/theme";
 import {
-  hideAnimeForMe,
+  hideContentForMe,
   unhideAnimeForMe,
   hideAnimeForEveryone,
   unhideAnimeForEveryone,
   isHiddenForEveryone,
-  contentStateOf,
+  personalKey,
 } from "../lib/contentFilter";
-import { animeTitleKey } from "../lib/history";
+import type { ContentTarget } from "../lib/contentIdentity";
+export type { ContentTarget } from "../lib/contentIdentity";
 import { submitReport } from "../lib/reports";
 import { supabase } from "../lib/supabase";
 import { isAdmin } from "../lib/presence";
 
-export interface ContentTarget {
-  title: string;
-  image?: string | null;
-  href?: string | null;
-}
+
 
 let opener: ((t: ContentTarget) => void) | null = null;
 
@@ -52,21 +49,23 @@ export function ContentActionSheetHost() {
 
   if (!target) return null;
   const close = () => setTarget(null);
-  const hiddenForMe = contentStateOf(target.title) === "hidden" && !isHiddenForEveryone(target.title);
-  const hiddenForAll = isHiddenForEveryone(target.title);
+  const hiddenForMe = personalKey(target);
+  const anime = !target.kind || target.kind === "anime";
+  const hiddenForAll = anime && isHiddenForEveryone(target.title);
+  const label = target.kind === "news" ? "هذا الخبر" : target.kind === "manga" ? "هذه المانجا" : "هذا الأنمي";
 
   const rows: { icon: keyof typeof Ionicons.glyphMap; label: string; hint?: string; danger?: boolean; onPress: () => void }[] = [
     hiddenForMe
       ? {
           icon: "eye-outline",
-          label: "إظهار هذا الأنمي",
-          onPress: () => { close(); void unhideAnimeForMe(animeTitleKey(target.title)); },
+          label: "إظهار " + label,
+          onPress: () => { close(); void unhideAnimeForMe(hiddenForMe); },
         }
       : {
           icon: "eye-off-outline",
-          label: "إخفاء هذا الأنمي",
+          label: "إخفاء " + label,
           hint: "يُخفى من حسابك فقط، ويمكنك إظهاره من الإعدادات",
-          onPress: () => { close(); void hideAnimeForMe(target.title, target.image); },
+          onPress: () => { close(); void hideContentForMe(target); },
         },
     {
       icon: "flag-outline",
@@ -76,14 +75,14 @@ export function ContentActionSheetHost() {
         close();
         void submitReport({
           category: "content",
-          message: `صورة غير لائقة (بلاغ من الملصق)\nالأنمي: ${target.title}\nالصورة: ${target.image || "-"}\nالرابط: ${target.href || "-"}`,
+          message: `صورة غير لائقة (بلاغ من الملصق)\nالعنوان: ${target.title}\nالصورة: ${target.image || "-"}\nالرابط: ${target.href || "-"}`,
         }).then((r) => {
           Alert.alert(r.ok ? "تم الإبلاغ" : "تعذّر الإرسال", r.ok ? "شكراً لك، سنراجع البلاغ قريباً." : "تحقق من اتصالك وحاول مرة أخرى.");
         });
       },
     },
   ];
-  if (admin) {
+  if (admin && anime) {
     rows.push(
       hiddenForAll
         ? {

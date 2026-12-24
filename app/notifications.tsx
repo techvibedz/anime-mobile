@@ -1,12 +1,15 @@
+import { DubBadge, isDubbedHref } from "../components/PosterCard";
+import { useVisibleItems } from "../lib/contentFilter";
+import { openContentActions } from "../components/ContentActionSheet";
 import { useCallback, useState } from "react";
 import {
   View,
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
 import { Image } from "expo-image";
 import { router, useFocusEffect } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -81,6 +84,7 @@ export default function NotificationsScreen() {
     [],
   );
 
+  const visibleCards = useVisibleItems(items ?? [], i => ({ title: i.animeTitle, image: i.image }));
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
       <Aurora />
@@ -97,11 +101,11 @@ export default function NotificationsScreen() {
         <StateView icon="notifications-off-outline" variant="empty" title={t.notifEmpty} message={t.notifEmptySub} />
       ) : (
         <FlatList
-          data={items}
+          data={visibleCards}
           keyExtractor={(n) => n.id}
           showsVerticalScrollIndicator={false}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}
@@ -113,6 +117,7 @@ export default function NotificationsScreen() {
           renderItem={({ item }) => (
             <Pressable
               onPress={() => openNotification(item)}
+              onLongPress={() => openContentActions({ title: item.animeTitle, image: item.image })}
               style={({ pressed }) => [s.card, !item.read && s.cardUnread, pressed && s.cardPressed]}
             >
 
@@ -137,6 +142,8 @@ export default function NotificationsScreen() {
                     <Ionicons name="film-outline" size={22} color={C.textMuted} />
                   </View>
                 )}
+        {(isDubbedHref(item.animeHref) || isDubbedHref(item.episodeHref)) &&
+          <View style={{ position: "absolute", top: 4, left: 4 }}><DubBadge /></View>}
                 <View style={s.thumbBadge}>
                   <LinearGradient colors={[C.accent, C.violet]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
                   <Ionicons name="play" size={12} color={C.textOnAccent} />

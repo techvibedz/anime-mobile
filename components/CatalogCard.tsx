@@ -58,7 +58,7 @@ export const CatalogCard = memo(function CatalogCard({
   layout?: CardLayout;
 }) {
   return (
-    <PosterCard
+    <PosterCard identity={{ title: item.title, href: item.href, image: item.image, anilistId: item.id }}
       image={item.image}
       title={item.title}
       onPress={() => onPress(item)}

@@ -11,13 +11,14 @@
 //  3. Global hide    — the admin hides an anime for EVERY user (Supabase
 //     hidden_anime, admin-only writes via RLS). See supabase/content-filter.sql.
 //
-// Keys are animeTitleKey(title) so the same show matches across sources.
+// Personal identities include known aliases. Admin and safe mode keep their original keys.
 // PosterCard reads the state through useContentState(), which only re-renders
 // a card when ITS state changes (useSyncExternalStore with a per-card snapshot).
 
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { supabase, isSupabaseConfigured } from "./supabase";
+import { contentTokens, hiddenKey, indexHidden, type ContentTarget } from "./contentIdentity";
+import { readStoredSession, supabase, isSupabaseConfigured } from "./supabase";
 import { animeTitleKey } from "./history";
 import { pickMedia, isUnsafeMedia, shortQuery, type AlMedia } from "./newsSafety";
 
@@ -55,80 +56,160 @@ function subscribe(l: () => void): () => void {
 
 /* ── Boot ─────────────────────────────────────── */
 
-let booted: Promise<void> | null = null;
-export function initContentFilter(): Promise<void> {
-  booted ??= (async () => {
-    try {
-      const [s, p, g, v] = await AsyncStorage.multiGet([SAFE_KEY, PERSONAL_KEY, GLOBAL_KEY, VERDICT_KEY]);
-      safeMode = s[1] === "1"; // never toggled → off
-      const list: HiddenAnime[] = JSON.parse(p[1] || "[]");
-      personal = new Map(list.map((h) => [h.key, h]));
-      globalHidden = new Set<string>(JSON.parse(g[1] || "[]"));
-      verdicts = JSON.parse(v[1] || "{}") || {};
-    } catch { /* keep defaults */ }
-    emit();
-    void refreshRemote();
-  })();
-  return booted;
-}
-void initContentFilter();
-
-/* ── Remote sync (personal + global lists) ────── */
-
+let owner = "";
+let generation = 0;
+let pending = new Set<string>();
+let index = new Map<string, string>();
+let ready = false;
+let loading = Promise.resolve();
+let sync = Promise.resolve();
 let lastRemote = 0;
-let remoteInflight: Promise<void> | null = null;
+const storageKey = (id: string) => PERSONAL_KEY + ":" + (id || "guest");
+function publish() {
+  index = indexHidden(personal.values());
+  emit();
+}
+function savePersonal() {
+  const value = JSON.stringify({ rows: [...personal.values()], pending: [...pending] });
+  return AsyncStorage.setItem(storageKey(owner), value);
+}
 
-/** Pull the admin list and this user's hidden list (throttled to 60s). */
+function changeOwner(id: string) {
+  if (generation && owner === id) return loading;
+  const epoch = ++generation;
+  owner = id;
+  lastRemote = 0;
+  ready = false;
+  personal = new Map();
+  pending = new Set();
+  revealed.clear();
+  publish();
+  loading = (async () => {
+    try {
+      const raw = await AsyncStorage.getItem(storageKey(id));
+      const legacy = raw ? null : await AsyncStorage.getItem(PERSONAL_KEY);
+      if (epoch !== generation) return;
+      const saved = raw ? JSON.parse(raw) : { rows: JSON.parse(legacy || "[]") };
+      const rows: HiddenAnime[] = Array.isArray(saved.rows) ? saved.rows : [];
+      personal = new Map(rows.filter(h => h?.key).map(h => [h.key, h]));
+      pending = new Set(saved.pending ?? personal.keys());
+      if (legacy) {
+        await savePersonal();
+        await AsyncStorage.removeItem(PERSONAL_KEY);
+      }
+    } catch { /* offline or damaged local data */ }
+    if (epoch === generation) {
+      ready = true;
+      publish();
+    }
+  })();
+  return loading;
+}
+
+const booted = (async () => {
+  const session = isSupabaseConfigured ? await readStoredSession() : null;
+  if (!generation) void changeOwner(session?.user.id || "");
+  try {
+    const [s, g, v] = await AsyncStorage.multiGet([SAFE_KEY, GLOBAL_KEY, VERDICT_KEY]);
+    safeMode = s[1] === "1";
+    globalHidden = new Set(JSON.parse(g[1] || "[]"));
+    verdicts = JSON.parse(v[1] || "{}") || {};
+  } catch {}
+  await loading;
+  publish();
+})();
+export async function initContentFilter() { await booted; await loading; }
+
+// Serialize writes and reads. Pending removals act as tombstones offline.
+// A late response from a previous account can never populate the active list.
 export function refreshRemote(force = false): Promise<void> {
   if (!isSupabaseConfigured) return Promise.resolve();
-  if (!force && Date.now() - lastRemote < 60_000) return remoteInflight ?? Promise.resolve();
-  remoteInflight ??= (async () => {
-    try {
-      const { data: g, error: ge } = await supabase.from("hidden_anime").select("title_key").limit(5000);
-      if (!ge && Array.isArray(g)) {
-        globalHidden = new Set(g.map((r: { title_key: string }) => r.title_key));
-        AsyncStorage.setItem(GLOBAL_KEY, JSON.stringify([...globalHidden])).catch(() => {});
+  const epoch = generation;
+  sync = sync.then(async () => {
+    await initContentFilter();
+    if (epoch !== generation) return;
+    const id = owner;
+    const pull = force || Date.now() - lastRemote >= 60000;
+    if (id) {
+      for (const key of [...pending]) {
+        if (epoch !== generation) return;
+        const h = personal.get(key);
+        const table = supabase.from("user_hidden_anime");
+        const { error } = h
+          ? await table.upsert({ user_id: id, title_key: key, title: h.title, image: h.image }, { onConflict: "user_id,title_key" })
+          : await table.delete().eq("user_id", id).eq("title_key", key);
+        if (epoch !== generation) return;
+        if (!error && personal.get(key) === h) pending.delete(key);
       }
-      const { data: u } = await supabase.auth.getUser();
-      if (u?.user) {
-        const { data: mine, error: me } = await supabase
-          .from("user_hidden_anime")
-          .select("title_key,title,image")
-          .limit(5000);
-        if (!me && Array.isArray(mine)) {
-          // Union: local hides made offline / before sign-in are pushed up.
-          const local = [...personal.values()];
-          const remoteKeys = new Set(mine.map((r: any) => r.title_key));
-          for (const r of mine as any[]) personal.set(r.title_key, { key: r.title_key, title: r.title || "", image: r.image ?? null });
-          const missing = local.filter((h) => !remoteKeys.has(h.key));
-          if (missing.length) {
-            await supabase.from("user_hidden_anime").upsert(
-              missing.map((h) => ({ user_id: u.user!.id, title_key: h.key, title: h.title, image: h.image })),
-              { onConflict: "user_id,title_key" },
-            );
-          }
-          savePersonal();
+      await savePersonal();
+      if (pull) {
+        const rows = new Map<string, HiddenAnime>();
+        for (let offset = 0; ; offset += 500) {
+          const { data, error } = await supabase.from("user_hidden_anime").select("title_key,title,image")
+            .eq("user_id", id).order("title_key").range(offset, offset + 499);
+          if (epoch !== generation || error || !data) return;
+          for (const r of data) rows.set(r.title_key, { key: r.title_key, title: r.title || "", image: r.image });
+          if (data.length < 500) break;
         }
+        for (const key of pending) {
+          const h = personal.get(key);
+          if (h) rows.set(key, h); else rows.delete(key);
+        }
+        personal = rows;
+        publish();
+        await savePersonal();
       }
+    }
+    if (!pull || epoch !== generation) return;
+    const { data, error } = await supabase.from("hidden_anime").select("title_key").limit(5000);
+    if (!error && data && epoch === generation) {
+      globalHidden = new Set(data.map(r => r.title_key));
       lastRemote = Date.now();
-      emit();
-    } catch { /* offline — keep cached lists */ }
-  })().finally(() => { remoteInflight = null; });
-  return remoteInflight;
+      publish();
+      await AsyncStorage.setItem(GLOBAL_KEY, JSON.stringify([...globalHidden]));
+    }
+  }).catch(() => { /* retry pending changes on next refresh */ });
+  return sync;
 }
-
-// Re-sync when the account changes (sign-in pulls that account's hidden list).
-supabase.auth.onAuthStateChange((event) => {
-  if (event === "SIGNED_IN") void refreshRemote(true);
-  if (event === "SIGNED_OUT") {
-    personal = new Map();
-    savePersonal();
-    emit();
+void booted.then(() => refreshRemote());
+if (isSupabaseConfigured) supabase.auth.onAuthStateChange((event, session) => {
+  if (event === "SIGNED_OUT" || event === "SIGNED_IN" || event === "INITIAL_SESSION") {
+    void changeOwner(session?.user.id || "").then(() => refreshRemote(true));
   }
 });
 
-function savePersonal(): void {
-  AsyncStorage.setItem(PERSONAL_KEY, JSON.stringify([...personal.values()])).catch(() => {});
+export function personalKey(t: ContentTarget) {
+  if (!index.size) return;
+  if ((!t.kind || t.kind === "anime") && personal.has(animeTitleKey(t.title))) return animeTitleKey(t.title);
+  for (const token of contentTokens(t)) {
+    const key = index.get((t.kind ?? "anime") + "|" + token);
+    if (key) return key;
+  }
+}
+export function isSuppressed(t: ContentTarget) {
+  return !ready || !!personalKey(t) || ((!t.kind || t.kind === "anime") && globalHidden.has(animeTitleKey(t.title)));
+}
+export function useSuppressed(t: ContentTarget) {
+  return useSyncExternalStore(subscribe, () => isSuppressed(t));
+}
+export function useVisibleItems<T>(items: readonly T[], target: (item: T) => ContentTarget) {
+  const revision = useSyncExternalStore(subscribe, () => index);
+  return useMemo(() => !ready ? [] : !revision.size && !globalHidden.size ? items
+    : items.filter(item => !isSuppressed(target(item))), [revision, items, target]);
+}
+export function animeTarget(item: {
+  title: string; animeTitle?: string | null; image?: string | null;
+  href?: string | null; animeHref?: string | null; titleEnglish?: string | null;
+  anilistId?: number | null; lookupTitles?: string[];
+}): ContentTarget {
+  return { title: item.animeTitle || item.title, href: item.animeHref || item.href,
+    image: item.image, titleEnglish: item.titleEnglish, anilistId: item.anilistId, lookupTitles: item.lookupTitles };
+}
+export function mangaTarget(item: { title: string; id?: string; cover?: string | null }): ContentTarget {
+  return { kind: "manga", id: item.id, title: item.title, image: item.cover };
+}
+export function newsTarget(item: { title: string; id: number; image?: string | null }): ContentTarget {
+  return { kind: "news", title: item.title, id: item.id, image: item.image };
 }
 
 /* ── Safe mode ───────────────────────────────── */
@@ -147,33 +228,23 @@ export function useSafeMode(): boolean {
 
 /* ── Personal hide ───────────────────────────── */
 
-export async function hideAnimeForMe(title: string, image?: string | null): Promise<void> {
-  const key = animeTitleKey(title);
-  if (!key) return;
-  personal.set(key, { key, title, image: image ?? null });
-  revealed.delete(key);
-  savePersonal();
-  emit();
-  try {
-    const { data: u } = await supabase.auth.getUser();
-    if (u?.user) {
-      await supabase.from("user_hidden_anime").upsert(
-        { user_id: u.user.id, title_key: key, title, image: image ?? null },
-        { onConflict: "user_id,title_key" },
-      );
-    }
-  } catch { /* stays local; pushed on next sync */ }
+async function changePersonal(target: ContentTarget | string) {
+  const epoch = generation;
+  await initContentFilter();
+  if (epoch && epoch !== generation) return;
+  const key = typeof target === "string" ? target : hiddenKey(target);
+  if (typeof target === "string") personal.delete(key);
+  else {
+    if (!target.title.trim() || personalKey(target)) return;
+    personal.set(key, { key, title: target.title, image: target.image ?? null });
+  }
+  if (owner) pending.add(key);
+  publish();
+  await savePersonal().catch(() => {});
+  void refreshRemote();
 }
-
-export async function unhideAnimeForMe(key: string): Promise<void> {
-  personal.delete(key);
-  savePersonal();
-  emit();
-  try {
-    const { data: u } = await supabase.auth.getUser();
-    if (u?.user) await supabase.from("user_hidden_anime").delete().eq("title_key", key);
-  } catch {}
-}
+export function hideContentForMe(t: ContentTarget) { return changePersonal(t); }
+export function unhideAnimeForMe(key: string) { return changePersonal(key); }
 
 let personalSnapshot: HiddenAnime[] = [];
 let personalSnapshotSrc: Map<string, HiddenAnime> | null = null;
@@ -201,7 +272,7 @@ export async function hideAnimeForEveryone(title: string, image?: string | null)
   if (error && error.code !== "23505") return false;
   globalHidden.add(key);
   AsyncStorage.setItem(GLOBAL_KEY, JSON.stringify([...globalHidden])).catch(() => {});
-  emit();
+  publish();
   return true;
 }
 
@@ -211,7 +282,7 @@ export async function unhideAnimeForEveryone(title: string): Promise<boolean> {
   if (error) return false;
   globalHidden.delete(key);
   AsyncStorage.setItem(GLOBAL_KEY, JSON.stringify([...globalHidden])).catch(() => {});
-  emit();
+  publish();
   return true;
 }
 
@@ -233,8 +304,8 @@ export function contentStateOf(title: string | null | undefined): ContentState {
   if (!title) return "ok";
   const key = animeTitleKey(title);
   if (!key) return "ok";
+  if (personalKey({ title }) || globalHidden.has(key)) return "hidden";
   if (revealed.has(key)) return "ok";
-  if (personal.has(key) || globalHidden.has(key)) return "hidden";
   if (!safeMode) return "ok";
   const v = verdicts[key];
   if (v === 1) return "adult";

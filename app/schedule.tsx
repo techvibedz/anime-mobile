@@ -1,3 +1,5 @@
+import { useVisibleItems, animeTarget } from "../lib/contentFilter";
+import { openContentActions } from "../components/ContentActionSheet";
 // Weekly schedule — "what new episode airs each day this week".
 import { noteScrollActivity } from "../lib/scrollIdle";
 //
@@ -16,10 +18,10 @@ import {
   Text,
   Pressable,
   FlatList,
-  RefreshControl,
-  ActivityIndicator,
   StyleSheet,
 } from "react-native";
+import { LogoRefreshControl } from "../components/LogoRefreshControl";
+import { LogoLoader } from "../components/LogoLoader";
 import { Image } from "expo-image";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -72,6 +74,7 @@ export default function ScheduleScreen() {
     else router.push(`/(tabs)/search?q=${encodeURIComponent(item.title)}`);
   }, []);
 
+  const visibleCards = useVisibleItems(activeItems ?? [], animeTarget);
   return (
     <View style={[s.root, { paddingTop: insets.top }]}>
       <Aurora />
@@ -114,7 +117,7 @@ export default function ScheduleScreen() {
 
       {loading ? (
         <View style={s.center}>
-          <ActivityIndicator size="large" color={C.accent} />
+          <LogoLoader size="large" color={C.accent} />
         </View>
       ) : days.length === 0 ? (
         <View style={s.center}>
@@ -130,12 +133,12 @@ export default function ScheduleScreen() {
         </View>
       ) : (
         <FlatList onScroll={noteScrollActivity} scrollEventThrottle={32}
-          data={activeItems ?? []}
+          data={visibleCards}
           keyExtractor={(item) => String(item.id)}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: S.paddingContent, paddingBottom: insets.bottom + 30, gap: 10 }}
           refreshControl={
-            <RefreshControl
+            <LogoRefreshControl
               refreshing={refreshing}
               onRefresh={onRefresh}
               tintColor={C.accent}
@@ -173,7 +176,7 @@ function ScheduleRow({ item, onPress }: { item: ScheduleItem; onPress: (i: Sched
   const malScore = useMalRating(item.title);
   return (
     <Pressable
-      onPress={() => onPress(item)}
+      onLongPress={() => openContentActions(item)} onPress={() => onPress(item)}
       style={({ pressed }) => [s.card, pressed && s.cardPressed]}
     >
       <View style={s.body}>
